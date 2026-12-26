@@ -1,4 +1,4 @@
--- 03_analyzer_net.lua (v18.5: Stockfish v2 -> Lichess MultiPV -> ChessDB GM -> Local GM)
+-- 03_analyzer_net.lua (v19.0 Sovereign: Fatal Gap Scanner + Threat Radar + 4-Layer Engine)
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local M = assert(env.RoChessMod, "Load 01 & 02 terlebih dahulu")
 local BU, DIRS, VAL = M.BoardUtil, M.DIRS, M.PIECE_VAL
@@ -9,6 +9,40 @@ local function uniqPush(list, seen, alg)
 		seen[alg] = true
 		list[#list + 1] = alg
 	end
+end
+
+-- Pemindai CELAH KOSONG FATAL (petak kosong dekat Raja yang diserang/tidak terjaga)
+M.scanFatalGaps = function(bs, mySide)
+	local gaps = {}
+	if not bs then return gaps end
+	local function inspectKingZone(kingSq, ownerSide, tag)
+		if not kingSq then return end
+		local kf, kr = BU.sqToFR(kingSq)
+		for _, d in ipairs(DIRS.KING) do
+			local nf, nr = kf + d[1], kr + d[2]
+			if nf >= 1 and nf <= 8 and nr >= 1 and nr <= 8 then
+				local sq = BU.frToSq(nf, nr)
+				if bs.board[sq] == 0 then
+					local atks = BU.getAttackers(bs, sq, -ownerSide)
+					if #atks > 0 then
+						local defs = BU.getAttackers(bs, sq, ownerSide)
+						-- Skor bahaya: kosong + diserang lebih banyak daripada dijaga
+						if #atks >= #defs then
+							gaps[#gaps + 1] = {
+								alg = BU.sqToAlg(sq),
+								tag = tag, -- "danger" (celah kita) | "attack" (celah musuh)
+								sev = (#atks - #defs) + ((#defs == 0) and 2 or 0),
+							}
+						end
+					end
+				end
+			end
+		end
+	end
+	inspectKingZone((mySide == 1) and bs.wKing or bs.bKing, mySide, "danger")
+	inspectKingZone((mySide == 1) and bs.bKing or bs.wKing, -mySide, "attack")
+	table.sort(gaps, function(a, b) return a.sev > b.sev end)
+	return gaps
 end
 
 M.analyzeMove = function(bs, uci, trapInfo)
@@ -231,14 +265,14 @@ local function httpGet(url)
 	for i = 1, CFG.MAX_RETRIES do
 		local body
 		if type(httpReq) == "function" then
-			local ok, r = pcall(httpReq, { Url = url, Method = "GET", Headers = { ["User-Agent"] = "RoChessAssistant/18.5" } })
+			local ok, r = pcall(httpReq, { Url = url, Method = "GET", Headers = { ["User-Agent"] = "RoChessSovereign/19.0" } })
 			if ok and r and (r.StatusCode == 200 or r.Success) then body = r.Body end
 		else
 			local ok, r = pcall(game.HttpGet, game, url)
 			if ok then body = r end
 		end
 		if body and body ~= "" then return body end
-		task.wait(0.16 * i)
+		task.wait(0.14 * i)
 	end
 end
 
@@ -271,17 +305,15 @@ local function queryLichess(fen)
 	return { best = mv[1], cp = cp, eval = isM and ("M" .. top.mate) or string.format("%+.1f", cp), isMate = isM, depth = tonumber(d.depth) or 30, source = "Lichess Cloud", pv = table.concat(mv, " ") }
 end
 
--- ChessDB Cloud API (database Grandmaster raksasa untuk pembukaan, middlegame & endgame)
 local function queryChessDB(fen, bs)
 	local body = httpGet("https://www.chessdb.cn/cdb.php?action=querybest&board=" .. Http:UrlEncode(fen))
 	if not body then return nil end
 	local uci = body:match("move:([a-h][1-8][a-h][1-8][qrbn]?)")
 	if not uci or #uci < 4 then return nil end
-	-- Evaluasi cepat posisi sesudahnya supaya tidak buta taktik
 	local nb = bs and BU.applyUci(bs, uci)
-	local sc = nb and M.MiniEngine.search(nb, 2, 1800, 0.25)
+	local sc = nb and M.MiniEngine.search(nb, 2, 2200, 0.22)
 	local cp = sc and sc.cp or 0
-	return { best = uci, cp = cp, eval = string.format("%+.1f", cp), isMate = sc and sc.isMate or false, depth = 20, source = "ChessDB GM", pv = uci }
+	return { best = uci, cp = cp, eval = string.format("%+.1f", cp), isMate = sc and sc.isMate or false, depth = 22, source = "ChessDB GM", pv = uci }
 end
 
 M.analyzePosition = function(fen, depth, bs)
@@ -292,7 +324,7 @@ M.analyzePosition = function(fen, depth, bs)
 	local res = querySF(fen, depth)
 		or queryLichess(fen)
 		or queryChessDB(fen, bs)
-		or (CFG.USE_LOCAL_ENGINE and bs and M.MiniEngine.search(bs, 3, 14000, 0.95))
+		or (CFG.USE_LOCAL_ENGINE and bs and M.MiniEngine.search(bs, 4, 18000, 1.05))
 	if res then res.bookEntry = be end
 	return res
 end
