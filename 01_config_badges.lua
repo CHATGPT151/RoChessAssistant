@@ -936,4 +936,3 @@ end)
 
 print("[RoChess v22.0 APEX-AUTO] Modul 04 aktif")
 return M
-```[cite: 15]
