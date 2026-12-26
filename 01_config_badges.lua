@@ -1,6 +1,10 @@
--- 01_config_badges.lua (v24.0 APEX-COMPETITIVE: Pure Move-Feedback Badges, Dynamic Engine Config, Themes, Direct Hook)
+-- 01_config_badges.lua (v28.0: Safe Native Hook, Move-Feedback Badges, Competitive Config)
 local env = (type(getgenv) == "function" and getgenv()) or _G
-local M = env.RoChessMod or {}
+if type(env.__RoChessAssistantCleanup) == "function" then
+	pcall(env.__RoChessAssistantCleanup)
+end
+
+local M = {}
 env.RoChessMod = M
 
 local Players = game:GetService("Players")
@@ -9,6 +13,7 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local SoundService = game:GetService("SoundService")
 local TweenService = game:GetService("TweenService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 M.Services = {
 	Players = Players,
@@ -17,12 +22,30 @@ M.Services = {
 	UserInputService = UserInputService,
 	SoundService = SoundService,
 	TweenService = TweenService,
+	ReplicatedStorage = ReplicatedStorage,
 }
-M.PlayerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
 
-local SETTINGS_FILE = "RoChess_v24_Competitive_Settings.json"
+M.PlayerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
+local SETTINGS_FILE = "RoChess_v28_Competitive_Settings.json"
 
 M.THEMES = {
+	OBSIDIAN = {
+		BG = Color3.fromRGB(14, 15, 18),
+		HEADER = Color3.fromRGB(22, 23, 28),
+		CARD = Color3.fromRGB(30, 32, 38),
+		CARD_ALT = Color3.fromRGB(42, 44, 52),
+		BORDER = Color3.fromRGB(76, 82, 98),
+		TEXT = Color3.fromRGB(242, 244, 248),
+		MUTED = Color3.fromRGB(150, 156, 170),
+		ACCENT = Color3.fromRGB(122, 214, 96),
+		ACCENT_DARK = Color3.fromRGB(16, 26, 14),
+		TEAL = Color3.fromRGB(48, 196, 186),
+		AMBER = Color3.fromRGB(248, 186, 62),
+		DANGER = Color3.fromRGB(248, 92, 92),
+		SPECTATE = Color3.fromRGB(72, 158, 242),
+		AUTO_ON = Color3.fromRGB(238, 148, 46),
+		ARROW = Color3.fromRGB(152, 224, 106),
+	},
 	VIOLET = {
 		BG = Color3.fromRGB(15, 14, 22),
 		HEADER = Color3.fromRGB(23, 21, 34),
@@ -39,23 +62,6 @@ M.THEMES = {
 		SPECTATE = Color3.fromRGB(92, 168, 252),
 		AUTO_ON = Color3.fromRGB(244, 156, 56),
 		ARROW = Color3.fromRGB(178, 128, 255),
-	},
-	OBSIDIAN = {
-		BG = Color3.fromRGB(14, 15, 18),
-		HEADER = Color3.fromRGB(22, 23, 28),
-		CARD = Color3.fromRGB(30, 32, 38),
-		CARD_ALT = Color3.fromRGB(42, 44, 52),
-		BORDER = Color3.fromRGB(72, 76, 90),
-		TEXT = Color3.fromRGB(242, 244, 248),
-		MUTED = Color3.fromRGB(148, 154, 168),
-		ACCENT = Color3.fromRGB(122, 214, 96),
-		ACCENT_DARK = Color3.fromRGB(16, 26, 14),
-		TEAL = Color3.fromRGB(48, 196, 186),
-		AMBER = Color3.fromRGB(248, 186, 62),
-		DANGER = Color3.fromRGB(248, 92, 92),
-		SPECTATE = Color3.fromRGB(72, 158, 242),
-		AUTO_ON = Color3.fromRGB(238, 148, 46),
-		ARROW = Color3.fromRGB(152, 224, 106),
 	},
 	EMERALD = {
 		BG = Color3.fromRGB(12, 18, 16),
@@ -93,11 +99,11 @@ M.THEMES = {
 	},
 }
 
-M.THEME_ORDER = { "VIOLET", "OBSIDIAN", "EMERALD", "MONO" }
+M.THEME_ORDER = { "OBSIDIAN", "VIOLET", "EMERALD", "MONO" }
 M.AUTO_PROFILES = { "INSTANT", "SMART", "HUMAN" }
 
 M.CFG = {
-	VERSION = "v24.0 COMP",
+	VERSION = "v28.0 APEX",
 	THEME_NAME = "OBSIDIAN",
 	THEME = M.THEMES.OBSIDIAN,
 
@@ -111,31 +117,29 @@ M.CFG = {
 	SHOW_FATAL_GAPS = true,
 	AUTO_TRAP_SCAN = true,
 	SYMBOL_MODE = "UNICODE", -- "UNICODE" | "CLASSIC"
-	BADGE_SCALE = 0.38,      -- proporsi lingkaran badge terhadap ukuran petak
+	BADGE_SCALE = 0.40,      -- proporsi lingkaran badge terhadap ukuran petak
 
-	-- Competitive Engine Strategy
+	-- Competitive Native Engine Strategy
 	STRICT_COMPETITIVE = true,
 	DYNAMIC_DEPTH = true,
 	ANTI_DRAW = true,
-	CONTEMPT = 75,
-	MULTI_PV = 3,
-	USE_LICHESS_FALLBACK = true,
-	USE_LOCAL_ENGINE = true,
+	CONTEMPT = 65,
+	DRAW_PENALTY = 120,
+	MULTI_PV = 1,
 	STOCKFISH_DEPTH = 18,
-	ENDGAME_DEPTH = 20,
+	ENDGAME_DEPTH = 22,
 	TIME_PRESSURE_DEPTH = 12,
 	PANIC_DEPTH = 8,
-	LOCAL_MAX_DEPTH = 6,
-	LOCAL_MAX_NODES = 48000,
-	LOCAL_TIME_BUDGET = 1.60,
-	MAX_RETRIES = 3,
-	LOOP_INTERVAL = 0.16,
+	LOCAL_MAX_DEPTH = 18,
+	LOCAL_TIME_BUDGET = 2.8,
+	LOCAL_SLICE = 0.007,
+	LOOP_INTERVAL = 0.15,
 
 	-- Autoplay (tanpa Auto Puzzle & Auto Rematch)
 	AUTOPLAY = false,
-	AUTOPLAY_PROFILE = "SMART", -- "INSTANT" | "SMART" | "HUMAN"
-	AUTOPLAY_MIN = 0.45,
-	AUTOPLAY_MAX = 1.65,
+	AUTOPLAY_PROFILE = "SMART",
+	AUTOPLAY_MIN = 0.35,
+	AUTOPLAY_MAX = 1.40,
 	CLOCK_AWARE = true,
 	PRESSURE_SECONDS = 45,
 	PANIC_SECONDS = 15,
@@ -207,9 +211,8 @@ M.saveSettings = function()
 end
 loadSettings()
 
--- Focused Pure Move-Feedback & Competitive Evaluation Badges
+-- Badge evaluasi & kualitas gerakan (bukan nama langkah)
 M.BADGES = {
-	-- Tier Elite & Kemenangan
 	BRILLIANT    = { label="BRILLIANT",    sym="!!",  alt="!!",  color=Color3.fromRGB(27, 178, 172),  desc="Pengorbanan akurat & terbaik." },
 	ONLY_MOVE    = { label="ONLY MOVE",    sym="□",   alt="[]",  color=Color3.fromRGB(72, 168, 224),  desc="Satu-satunya langkah penyelamat." },
 	CRITICAL     = { label="CRITICAL",     sym="◆",   alt="CR",  color=Color3.fromRGB(168, 108, 238), desc="Langkah penentu arah laga." },
@@ -217,54 +220,25 @@ M.BADGES = {
 	BEST         = { label="BEST",         sym="★",   alt="*",   color=Color3.fromRGB(118, 204, 86),  desc="Pilihan nomor satu mesin." },
 	EXCELLENT    = { label="EXCELLENT",    sym="✓",   alt="OK",  color=Color3.fromRGB(148, 192, 76),  desc="Akurasi tinggi, hampir optimal." },
 	GOOD         = { label="GOOD",         sym="•",   alt=".",   color=Color3.fromRGB(130, 148, 122), desc="Solid dan aman." },
-	BOOK         = { label="BOOK",         sym="B",   alt="BK",  color=Color3.fromRGB(172, 138, 102), desc="Teori pembukaan kuat." },
-
-	-- Tier Dinamis Kompetitif
 	ANTI_DRAW    = { label="ANTI-DRAW",    sym="↗",   alt="AD",  color=Color3.fromRGB(56, 204, 152),  desc="Menjaga tensi menang, tolak seri." },
 	SAVING_MOVE  = { label="SAVING",       sym="⊕",   alt="SV",  color=Color3.fromRGB(64, 196, 196),  desc="Menyelamatkan posisi kritis." },
-	SHARP        = { label="SHARP",        sym="⚔",   alt="SH",  color=Color3.fromRGB(232, 102, 52),  desc="Posisi sangat tajam & berisiko." },
-	COUNTERPLAY  = { label="COUNTER",      sym="⇄",   alt="CP",  color=Color3.fromRGB(92, 186, 224),  desc="Menciptakan serangan balik aktif." },
-	FORTRESS     = { label="FORTRESS",     sym="⛨",   alt="FT",  color=Color3.fromRGB(112, 148, 196), desc="Benteng pertahanan kokoh." },
-	COMPENSATION = { label="COMP",         sym="∞",   alt="CM",  color=Color3.fromRGB(152, 126, 212), desc="Kompensasi penuh atas materi." },
-	INITIATIVE   = { label="INITIATIVE",   sym="↑",   alt="IN",  color=Color3.fromRGB(118, 192, 92),  desc="Tekanan serangan terus naik." },
-
-	-- Tier Penilaian Posisi
+	SHARP        = { label="SHARP",        sym="⚔",   alt="SH",  color=Color3.fromRGB(232, 102, 52),  desc="Posisi sangat tajam & berbahaya." },
+	COUNTERPLAY  = { label="COUNTER",      sym="⇄",   alt="CP",  color=Color3.fromRGB(92, 186, 224),  desc="Serangan balik aktif." },
+	FORTRESS     = { label="FORTRESS",     sym="⛨",   alt="FT",  color=Color3.fromRGB(112, 148, 196), desc="Pertahanan kokoh." },
+	INITIATIVE   = { label="INITIATIVE",   sym="↑",   alt="IN",  color=Color3.fromRGB(118, 192, 92),  desc="Tekanan serangan meningkat." },
 	EQUAL        = { label="EQUAL",        sym="=",   alt="=",   color=Color3.fromRGB(142, 148, 158), desc="Posisi seimbang." },
 	SLIGHT_ADV   = { label="SLIGHT ADV",   sym="⩲",   alt="+=",  color=Color3.fromRGB(142, 198, 92),  desc="Keunggulan tipis." },
 	CLEAR_ADV    = { label="ADVANTAGE",    sym="±",   alt="+/-", color=Color3.fromRGB(96, 204, 104),  desc="Keunggulan jelas." },
 	WINNING      = { label="WINNING",      sym="+-",  alt="+-",  color=Color3.fromRGB(62, 212, 118),  desc="Posisi menang mutlak." },
 	MATE_NET     = { label="MATE NET",     sym="M+",  alt="M+",  color=Color3.fromRGB(222, 62, 96),   desc="Skakmat paksa terdeteksi." },
 	CHECKMATE    = { label="CHECKMATE",    sym="#",   alt="#",   color=Color3.fromRGB(234, 184, 38),  desc="Skakmat! Laga selesai.", darkText=true },
-
-	-- Tier Kesalahan & Evaluasi Negatif
 	DUBIOUS      = { label="DUBIOUS",      sym="?!",  alt="?!",  color=Color3.fromRGB(244, 196, 92),  desc="Meragukan, kehilangan presisi.", darkText=true },
 	INACCURACY   = { label="INACCURACY",   sym="?!",  alt="?!",  color=Color3.fromRGB(244, 196, 92),  desc="Kurang akurat.", darkText=true },
 	MISTAKE      = { label="MISTAKE",      sym="?",   alt="?",   color=Color3.fromRGB(232, 144, 42),  desc="Kesalahan cukup berat." },
 	MISS         = { label="MISS",         sym="✕",   alt="X",   color=Color3.fromRGB(242, 108, 102), desc="Peluang besar terlewat." },
 	MISSED_WIN   = { label="MISSED WIN",   sym="⊘",   alt="MW",  color=Color3.fromRGB(218, 68, 68),   desc="Kemenangan / mat lepas!" },
 	BLUNDER      = { label="BLUNDER",      sym="??",  alt="??",  color=Color3.fromRGB(206, 48, 48),   desc="Blunder berat!" },
-	MEGA_BLUNDER = { label="CRITICAL ERR", sym="???", alt="???", color=Color3.fromRGB(148, 18, 28),   desc="Kesalahan penghancur posisi." },
-
-	-- Alias kompatibilitas untuk 03_analyzer_net.lua (tetap memakai badge evaluasi)
-	POISONED     = { label="BRILLIANT",    sym="!!",  alt="!!",  color=Color3.fromRGB(27, 178, 172),  desc="Umpan presisi mematikan." },
-	EXCHANGE_SAC = { label="COMP",         sym="∞",   alt="CM",  color=Color3.fromRGB(152, 126, 212), desc="Korban kualitas terukur." },
-	GREEK_GIFT   = { label="SHARP",        sym="⚔",   alt="SH",  color=Color3.fromRGB(232, 102, 52),  desc="Serangan tajam ke sayap raja." },
-	OPENING_TRAP = { label="CRITICAL",     sym="◆",   alt="CR",  color=Color3.fromRGB(168, 108, 238), desc="Jebakan pembukaan tajam." },
-	GAMBIT       = { label="SHARP",        sym="⚔",   alt="SH",  color=Color3.fromRGB(232, 102, 52),  desc="Permainan dinamis agresif." },
-	CHECK        = { label="CHECK",        sym="+",   alt="+",   color=Color3.fromRGB(224, 92, 52),   desc="Memberikan tekanan skak." },
-	DOUBLE_CHECK = { label="CRITICAL",     sym="++",  alt="++",  color=Color3.fromRGB(232, 56, 56),   desc="Skak ganda mematikan." },
-	DISCOVERED   = { label="SHARP",        sym="!",   alt="!",   color=Color3.fromRGB(192, 86, 224),  desc="Serangan terungkap kuat." },
-	SMOTHERED    = { label="CHECKMATE",    sym="#",   alt="#",   color=Color3.fromRGB(234, 184, 38),  desc="Skakmat paksa.", darkText=true },
-	BACK_RANK    = { label="CHECKMATE",    sym="#",   alt="#",   color=Color3.fromRGB(224, 64, 64),   desc="Skakmat baris belakang." },
-	FORK         = { label="GREAT",        sym="!",   alt="!",   color=Color3.fromRGB(88, 146, 192),  desc="Langkah taktis unggul." },
-	PIN          = { label="INITIATIVE",   sym="↑",   alt="IN",  color=Color3.fromRGB(118, 192, 92),  desc="Tekanan posisi meningkat." },
-	SKEWER       = { label="GREAT",        sym="!",   alt="!",   color=Color3.fromRGB(88, 146, 192),  desc="Memenangkan keunggulan." },
-	TRAP         = { label="CRITICAL",     sym="◆",   alt="CR",  color=Color3.fromRGB(168, 108, 238), desc="Menjebak posisi lawan." },
-	PROMOTION    = { label="WINNING",      sym="+-",  alt="+-",  color=Color3.fromRGB(62, 212, 118),  desc="Keunggulan materi mutlak." },
-	UNDERPROMO   = { label="ONLY MOVE",    sym="□",   alt="[]",  color=Color3.fromRGB(72, 168, 224),  desc="Pilihan presisi langka." },
-	CASTLING     = { label="GOOD",         sym="•",   alt=".",   color=Color3.fromRGB(130, 148, 122), desc="Posisi raja lebih solid." },
-	EN_PASSANT   = { label="SHARP",        sym="!",   alt="!",   color=Color3.fromRGB(72, 194, 178),  desc="Tangkapan tajam." },
-	ROOK_7TH     = { label="INITIATIVE",   sym="↑",   alt="IN",  color=Color3.fromRGB(118, 192, 92),  desc="Tekanan aktif sangat kuat." },
+	MEGA_BLUNDER = { label="CRITICAL ERR", sym="???", alt="???", color=Color3.fromRGB(148, 18, 28),   desc="Kesalahan fatal." },
 }
 
 M.getBadgeSymbol = function(badge)
@@ -272,37 +246,27 @@ M.getBadgeSymbol = function(badge)
 	return (M.CFG.SYMBOL_MODE == "CLASSIC") and (badge.alt or badge.sym) or (badge.sym or badge.alt)
 end
 
-M.Engine = M.Engine or { WHITE = 1, BLACK = 2 }
-M.App = M.App or {}
+M.Engine = nil
+M.Bot = nil
+M.App = {}
 
 local function tryHookGame()
-	if M.App and M.App.session and type(M.App.onBoardMove) == "function" then
-		return true
-	end
-	local RS = game:GetService("ReplicatedStorage")
-	local cc = RS:FindFirstChild("ChessClient")
-	local ch = RS:FindFirstChild("Chess")
-	if cc and ch then
-		local okEng, eng = pcall(function() return require(ch:WaitForChild("Engine")) end)
-		local okApp, app = pcall(function() return require(cc:WaitForChild("App")) end)
+	local cc = ReplicatedStorage:FindFirstChild("ChessClient")
+	local ch = ReplicatedStorage:FindFirstChild("Chess")
+	if ch then
+		local okEng, eng = pcall(function() return require(ch:WaitForChild("Engine", 3)) end)
 		if okEng and type(eng) == "table" then M.Engine = eng end
-		if okApp and type(app) == "table" then M.App = app end
-		if M.App and type(M.App.onBoardMove) == "function" then
-			return true
-		end
+		local okBot, bot = pcall(function() return require(ch:WaitForChild("Bot", 3)) end)
+		if okBot and type(bot) == "table" then M.Bot = bot end
 	end
-	if type(getgc) ~= "function" then return false end
-	pcall(function()
-		for _, obj in ipairs(getgc(true)) do
-			if type(obj) == "table" then
-				if rawget(obj, "session") and rawget(obj, "board") then M.App = obj end
-				if rawget(obj, "WHITE") ~= nil and rawget(obj, "BLACK") ~= nil and rawget(obj, "parseFen") ~= nil then M.Engine = obj end
-			end
-		end
-	end)
-	return M.App.session ~= nil
+	if cc then
+		local okApp, app = pcall(function() return require(cc:WaitForChild("App", 3)) end)
+		if okApp and type(app) == "table" then M.App = app end
+	end
+	return (M.Engine ~= nil and M.App ~= nil and type(M.App.onBoardMove) == "function")
 end
 
 M.tryHookGame = tryHookGame
 tryHookGame()
+print("[RoChess v28.0] 01_config_badges aktif")
 return M
