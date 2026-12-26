@@ -1,4 +1,4 @@
--- 02_core_engine.lua (v18.5 GM Engine: Iterative Deepening + Quiescence + Positional Eval)
+-- 02_core_engine.lua (v19.5 Sovereign: TT + Killer + History + QSearch + Fatal Gap Evaluator)
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local M = assert(env.RoChessMod, "Load 01_config_badges.lua terlebih dahulu")
 local Engine, App = M.Engine, M.App
@@ -6,7 +6,7 @@ local Engine, App = M.Engine, M.App
 local PIECE_MAP = { P=1, N=2, B=3, R=4, Q=5, K=6, p=-1, n=-2, b=-3, r=-4, q=-5, k=-6 }
 local PIECE_CHR = { [1]="P",[2]="N",[3]="B",[4]="R",[5]="Q",[6]="K",[-1]="p",[-2]="n",[-3]="b",[-4]="r",[-5]="q",[-6]="k",[0]="." }
 local PIECE_VAL = { [0]=0,[1]=1,[2]=3,[3]=3,[4]=5,[5]=9,[6]=0 }
-local PIECE_CP  = { [0]=0,[1]=100,[2]=325,[3]=340,[4]=500,[5]=920,[6]=20000 }
+local PIECE_CP  = { [0]=0,[1]=100,[2]=325,[3]=345,[4]=505,[5]=930,[6]=20000 }
 local FILES     = { "a","b","c","d","e","f","g","h" }
 local KNIGHT_D  = { {1,2},{2,1},{2,-1},{1,-2},{-1,-2},{-2,-1},{-2,1},{-1,2} }
 local KING_D    = { {-1,-1},{0,-1},{1,-1},{-1,0},{1,0},{-1,1},{0,1},{1,1} }
@@ -93,6 +93,15 @@ function BU.toFen(bs)
 	end
 	local c = (bs.cWK and "K" or "")..(bs.cWQ and "Q" or "")..(bs.cBK and "k" or "")..(bs.cBQ and "q" or "")
 	return string.format("%s %s %s %s %d %d", table.concat(ranks,"/"), bs.side==1 and "w" or "b", c=="" and "-" or c, bs.ep and BU.sqToAlg(bs.ep) or "-", bs.half or 0, bs.full or 1)
+end
+
+function BU.fastHash(bs)
+	local g = bs.board
+	local parts = table.create(66)
+	for i = 1, 64 do parts[i] = PIECE_CHR[g[i]] end
+	parts[65] = (bs.side == 1) and "w" or "b"
+	parts[66] = (bs.ep or 0)
+	return table.concat(parts)
 end
 
 function BU.getAttackers(bs, sq, by)
@@ -267,8 +276,8 @@ function BU.genLegal(bs, capturesOnly)
 	return list
 end
 
-function BU.isCheckmate(bs) return bs and BU.inCheck(bs, bs.side) and #BU.genLegal(bs)==0 end
-function BU.isStalemate(bs) return bs and not BU.inCheck(bs, bs.side) and #BU.genLegal(bs)==0 end
+function BU.isCheckmate(bs) return bs and BU.inCheck(bs, bs.side) and #BU.genLegal(bs, false)==0 end
+function BU.isStalemate(bs) return bs and not BU.inCheck(bs, bs.side) and #BU.genLegal(bs, false)==0 end
 function BU.pretty(bs, uci)
 	if not uci or #uci<4 or not bs then return uci or "-" end
 	local fSq, tSq = BU.algToSq(uci:sub(1,2)), BU.algToSq(uci:sub(3,4))
@@ -284,7 +293,7 @@ function BU.pretty(bs, uci)
 		if #uci>=5 then s..="="..uci:sub(5,5):upper() end
 	end
 	local nb = BU.applyUci(bs, uci)
-	if nb and BU.inCheck(nb, nb.side) then s..=(#BU.genLegal(nb)==0) and "#" or "+" end
+	if nb and BU.inCheck(nb, nb.side) then s..=(#BU.genLegal(nb, false)==0) and "#" or "+" end
 	return s
 end
 
@@ -313,20 +322,25 @@ M.Adapter = {
 	end,
 }
 
--- ============================================================================
--- GRANDMASTER MINI-ENGINE (Iterative Deepening + Quiescence + Positional Eval)
--- ============================================================================
-local PST_P = {0,0,0,0,0,0,0,0, 5,10,10,-22,-22,10,10,5, 5,-4,-10,0,0,-10,-4,5, 0,0,0,26,26,0,0,0, 5,5,12,30,30,12,5,5, 12,12,24,36,36,24,12,12, 55,55,55,55,55,55,55,55, 0,0,0,0,0,0,0,0}
-local PST_N = {-50,-40,-30,-30,-30,-30,-40,-50,-40,-20,0,6,6,0,-20,-40,-30,6,14,20,20,14,6,-30,-30,6,20,26,26,20,6,-30,-30,6,20,26,26,20,6,-30,-30,6,14,20,20,14,6,-30,-40,-20,0,0,0,0,-20,-40,-50,-40,-30,-30,-30,-30,-40,-50}
-local PST_B = {-20,-10,-10,-10,-10,-10,-10,-20,-10,6,0,0,0,0,6,-10,-10,10,10,12,12,10,10,-10,-10,0,14,16,16,14,0,-10,-10,6,10,16,16,10,6,-10,-10,0,10,12,12,10,0,-10,-10,6,0,0,0,0,6,-10,-20,-10,-10,-10,-10,-10,-10,-20}
-local PST_R = {0,0,6,10,10,6,0,0,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,10,14,14,14,14,14,14,10,0,0,0,4,4,0,0,0}
-local PST_Q = {-20,-10,-10,-5,-5,-10,-10,-20,-10,0,0,0,0,0,0,-10,-10,0,6,6,6,6,0,-10,-5,0,6,8,8,6,0,-5,-5,0,6,8,8,6,0,-5,-10,0,6,6,6,6,0,-10,-10,0,0,0,0,0,0,-10,-20,-10,-10,-5,-5,-10,-10,-20}
-local PST_K_MID = {20,30,10,0,0,10,30,20, 20,20,0,0,0,0,20,20, -10,-20,-20,-20,-20,-20,-20,-10, -20,-30,-30,-40,-40,-30,-30,-20, -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30}
-local PST_K_END = {-50,-30,-30,-30,-30,-30,-30,-50, -30,-30,0,0,0,0,-30,-30, -30,-10,20,30,30,20,-10,-30, -30,-10,30,42,42,30,-10,-30, -30,-10,30,42,42,30,-10,-30, -30,-10,20,30,30,20,-10,-30, -30,-20,-10,0,0,-10,-20,-30, -50,-40,-30,-20,-20,-30,-40,-50}
+local PST_P = {0,0,0,0,0,0,0,0, 5,10,10,-24,-24,10,10,5, 6,-4,-10,2,2,-10,-4,6, 0,0,0,28,28,0,0,0, 6,6,14,32,32,14,6,6, 14,14,26,38,38,26,14,14, 58,58,58,58,58,58,58,58, 0,0,0,0,0,0,0,0}
+local PST_N = {-52,-40,-30,-30,-30,-30,-40,-52,-40,-20,0,8,8,0,-20,-40,-30,8,16,22,22,16,8,-30,-30,8,22,28,28,22,8,-30,-30,8,22,28,28,22,8,-30,-30,8,16,22,22,16,8,-30,-40,-20,0,0,0,0,-20,-40,-52,-40,-30,-30,-30,-30,-40,-52}
+local PST_B = {-20,-10,-10,-10,-10,-10,-10,-20,-10,8,0,0,0,0,8,-10,-10,12,12,14,14,12,12,-10,-10,0,14,18,18,14,0,-10,-10,8,12,18,18,12,8,-10,-10,0,12,14,14,12,0,-10,-10,8,0,0,0,0,8,-10,-20,-10,-10,-10,-10,-10,-10,-20}
+local PST_R = {0,0,8,12,12,8,0,0,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,12,16,16,16,16,16,16,12,0,0,0,4,4,0,0,0}
+local PST_Q = {-20,-10,-10,-5,-5,-10,-10,-20,-10,0,0,0,0,0,0,-10,-10,0,6,6,6,6,0,-10,-5,0,6,10,10,6,0,-5,-5,0,6,10,10,6,0,-5,-10,0,6,6,6,6,0,-10,-10,0,0,0,0,0,0,-10,-20,-10,-10,-5,-5,-10,-10,-20}
+local PST_K_MID = {22,34,12,0,0,12,34,22, 20,22,0,0,0,0,22,20, -12,-22,-22,-22,-22,-22,-22,-12, -22,-32,-32,-42,-42,-32,-32,-22, -32,-42,-42,-52,-52,-42,-42,-32, -32,-42,-42,-52,-52,-42,-42,-32, -32,-42,-42,-52,-52,-42,-42,-32, -32,-42,-42,-52,-52,-42,-42,-32}
+local PST_K_END = {-50,-30,-30,-30,-30,-30,-30,-50, -30,-30,0,0,0,0,-30,-30, -30,-10,22,32,32,22,-10,-30, -30,-10,32,44,44,32,-10,-30, -30,-10,32,44,44,32,-10,-30, -30,-10,22,32,32,22,-10,-30, -30,-20,-10,0,0,-10,-20,-30, -50,-40,-30,-20,-20,-30,-40,-50}
 local PST_MAP = { [1]=PST_P, [2]=PST_N, [3]=PST_B, [4]=PST_R, [5]=PST_Q }
+
+local TT, KILLERS, HISTORY = {}, {}, {}
+local TT_MAX = 18000
+local TT_COUNT = 0
 
 local ME = {}
 M.MiniEngine = ME
+
+function ME.clearTables()
+	table.clear(TT); table.clear(KILLERS); table.clear(HISTORY); TT_COUNT = 0
+end
 
 function ME.eval(bs)
 	local s, wB, bB, nonPawn = 0, 0, 0, 0
@@ -339,7 +353,6 @@ function ME.eval(bs)
 		end
 	end
 	local isEndgame = (nonPawn <= 10)
-
 	for sq = 1, 64 do
 		local p = g[sq]
 		if p ~= 0 then
@@ -350,9 +363,21 @@ function ME.eval(bs)
 			if pt == 6 then
 				local ktbl = isEndgame and PST_K_END or PST_K_MID
 				s += side * (ktbl[idx] or 0)
+				if not isEndgame then
+					local shieldR = r + side
+					if shieldR >= 1 and shieldR <= 8 then
+						for df = -1, 1 do
+							local ff = f + df
+							if ff >= 1 and ff <= 8 then
+								local sp = g[(shieldR - 1) * 8 + ff]
+								if sp == side then s += side * 14
+								elseif sp == 0 then s -= side * 16 end
+							end
+						end
+					end
+				end
 			else
 				s += side * (PIECE_CP[pt] + (PST_MAP[pt][idx] or 0))
-				-- Bonus passed pawn sederhana
 				if pt == 1 then
 					local passed = true
 					for rr = r + side, (side == 1 and 8 or 1), side do
@@ -366,42 +391,46 @@ function ME.eval(bs)
 					end
 					if passed then
 						local adv = (side == 1) and r or (9 - r)
-						s += side * (adv * adv * 4)
+						s += side * (adv * adv * 4.5)
 					end
+				elseif pt == 4 then
+					if (side == 1 and r == 7) or (side == -1 and r == 2) then s += side * 24 end
 				end
 			end
 		end
 	end
-	if wB >= 2 then s += 38 end
-	if bB >= 2 then s -= 38 end
+	if wB >= 2 then s += 42 end
+	if bB >= 2 then s -= 42 end
 	return s * bs.side
 end
 
-local function ord(m, bestHint)
+local function ord(m, ttBest, ply)
+	local k1 = KILLERS[ply] and KILLERS[ply][1]
+	local k2 = KILLERS[ply] and KILLERS[ply][2]
 	table.sort(m, function(a, b)
-		local sa = (a.uci == bestHint and 50000 or 0)
-			+ (a.captured ~= 0 and (10000 + PIECE_CP[math.abs(a.captured)] * 10 - PIECE_CP[math.abs(a.moving)]) or 0)
-			+ (a.promo and 9000 or 0)
-			+ (a.isCastle and 200 or 0)
-		local sb = (b.uci == bestHint and 50000 or 0)
-			+ (b.captured ~= 0 and (10000 + PIECE_CP[math.abs(b.captured)] * 10 - PIECE_CP[math.abs(b.moving)]) or 0)
-			+ (b.promo and 9000 or 0)
-			+ (b.isCastle and 200 or 0)
+		local sa = (a.uci == ttBest and 100000 or 0)
+			+ (a.captured ~= 0 and (20000 + PIECE_CP[math.abs(a.captured)] * 10 - PIECE_CP[math.abs(a.moving)]) or 0)
+			+ (a.promo and 18000 or 0)
+			+ (a.uci == k1 and 9000 or (a.uci == k2 and 8000 or 0))
+			+ (HISTORY[a.uci] or 0)
+		local sb = (b.uci == ttBest and 100000 or 0)
+			+ (b.captured ~= 0 and (20000 + PIECE_CP[math.abs(b.captured)] * 10 - PIECE_CP[math.abs(b.moving)]) or 0)
+			+ (b.promo and 18000 or 0)
+			+ (b.uci == k1 and 9000 or (b.uci == k2 and 8000 or 0))
+			+ (HISTORY[b.uci] or 0)
 		return sa > sb
 	end)
 end
 
--- Quiescence Search: menghitung semua tangkapan sampai papan tenang (anti-blunder!)
 local function qsearch(bs, alpha, beta, cnt, qDepth)
 	cnt.n += 1
 	local stand = ME.eval(bs)
 	if stand >= beta then return beta end
 	if stand > alpha then alpha = stand end
 	if qDepth <= 0 or cnt.n > cnt.max or os.clock() > cnt.deadline then return stand end
-
 	local caps = BU.genLegal(bs, true)
 	if #caps == 0 then return stand end
-	ord(caps, nil)
+	ord(caps, nil, 99)
 	for _, m in ipairs(caps) do
 		local nb = BU.applyUci(bs, m.uci)
 		if nb then
@@ -419,24 +448,42 @@ local function ab(bs, d, alpha, beta, cnt, ply)
 		cnt.aborted = true
 		return ME.eval(bs)
 	end
-	if d <= 0 then return qsearch(bs, alpha, beta, cnt, 4) end
-
-	local mv = BU.genLegal(bs, false)
-	if #mv == 0 then
-		return BU.inCheck(bs, bs.side) and (-25000 + ply) or 0
+	local origAlpha = alpha
+	local h = BU.fastHash(bs)
+	local tte = TT[h]
+	if tte and tte.d >= d then
+		if tte.flag == 0 then return tte.sc
+		elseif tte.flag == 1 and tte.sc > alpha then alpha = tte.sc
+		elseif tte.flag == 2 and tte.sc < beta then beta = tte.sc end
+		if alpha >= beta then return tte.sc end
 	end
-	ord(mv, nil)
-	local best = -30000
+	if d <= 0 then return qsearch(bs, alpha, beta, cnt, 4) end
+	local mv = BU.genLegal(bs, false)
+	if #mv == 0 then return BU.inCheck(bs, bs.side) and (-25000 + ply) or 0 end
+	ord(mv, tte and tte.best or nil, ply)
+
+	local best, bestUci = -30000, mv[1].uci
 	for _, m in ipairs(mv) do
 		local nb = BU.applyUci(bs, m.uci)
 		if nb then
 			local sc = -ab(nb, d - 1, -beta, -alpha, cnt, ply + 1)
 			if cnt.aborted then return best end
-			if sc > best then best = sc end
+			if sc > best then best = sc; bestUci = m.uci end
 			if sc > alpha then alpha = sc end
-			if alpha >= beta then break end
+			if alpha >= beta then
+				if m.captured == 0 then
+					local kl = KILLERS[ply] or {}
+					if kl[1] ~= m.uci then kl[2] = kl[1]; kl[1] = m.uci; KILLERS[ply] = kl end
+					HISTORY[m.uci] = (HISTORY[m.uci] or 0) + (d * d)
+				end
+				break
+			end
 		end
 	end
+	if TT_COUNT > TT_MAX then table.clear(TT); TT_COUNT = 0 end
+	local flag = (best <= origAlpha) and 2 or ((best >= beta) and 1 or 0)
+	if not TT[h] then TT_COUNT += 1 end
+	TT[h] = { d = d, sc = best, flag = flag, best = bestUci }
 	return best
 end
 
@@ -444,11 +491,10 @@ function ME.search(bs, maxDepth, maxNodes, timeBudget)
 	local mv = bs and BU.genLegal(bs, false)
 	if not mv or #mv == 0 then return nil end
 	local bestM, bestS, doneDepth = mv[1].uci, -30000, 1
-	local deadline = os.clock() + (timeBudget or 0.95)
-	local nodeCap = maxNodes or 14000
-
-	for d = 1, (maxDepth or 3) do
-		ord(mv, bestM)
+	local deadline = os.clock() + (timeBudget or 1.05)
+	local nodeCap = maxNodes or 18000
+	for d = 1, (maxDepth or 4) do
+		ord(mv, bestM, 0)
 		local cnt = { n = 0, max = nodeCap, deadline = deadline, aborted = false }
 		local curBestM, curBestS = mv[1].uci, -30000
 		for _, m in ipairs(mv) do
@@ -466,14 +512,22 @@ function ME.search(bs, maxDepth, maxNodes, timeBudget)
 			break
 		end
 	end
-
 	local cp = (bestS * bs.side) / 100
 	local isM = math.abs(bestS) >= 24000
 	return {
 		best = bestM, pv = bestM, cp = cp,
 		eval = isM and (cp > 0 and "M+" or "M-") or string.format("%+.1f", cp),
-		isMate = isM, depth = doneDepth, source = "Local GM",
+		isMate = isM, depth = doneDepth, source = "Sovereign GM",
 	}
+end
+
+function ME.predictThreat(bs, myUci)
+	if not bs or not myUci or #myUci < 4 then return nil end
+	local nb = BU.applyUci(bs, myUci)
+	if not nb then return nil end
+	local rep = ME.search(nb, 2, 3200, 0.22)
+	if not rep or not rep.best then return nil end
+	return { uci = rep.best, pretty = BU.pretty(nb, rep.best), cp = rep.cp, isMate = rep.isMate }
 end
 
 function ME.scanTrap(bs, uci)
@@ -488,12 +542,12 @@ function ME.scanTrap(bs, uci)
 		end
 	end
 	if #baits == 0 then return nil end
-	ord(baits, nil)
+	ord(baits, nil, 0)
 	local best
 	for i = 1, math.min(#baits, 4) do
 		local bm = baits[i]
 		local ab2 = BU.applyUci(nb, bm.uci)
-		local rep = ab2 and ME.search(ab2, 2, 2800, 0.25)
+		local rep = ab2 and ME.search(ab2, 2, 3200, 0.22)
 		if rep then
 			local adv = rep.cp * meta.side
 			if adv >= 2.2 or rep.isMate then
