@@ -1,4 +1,4 @@
--- 01_config_badges.lua (v19.5 Sovereign: Services, Config, Theme, Badges, Auto-Hook)
+-- 01_config_badges.lua (v21.0 OMEGA: Services, Config, Theme, Badges, Auto-Hook)
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local M = env.RoChessMod or {}
 env.RoChessMod = M
@@ -21,10 +21,10 @@ M.Services = {
 }
 M.PlayerGui = PlayerGui
 
-local SETTINGS_FILE = "RoChess_v19_Settings.json"
+local SETTINGS_FILE = "RoChess_v21_Omega_Settings.json"
 
 M.CFG = {
-	VERSION = "v19.5",
+	VERSION = "v21.0 OMEGA",
 	HINTS_ENABLED = true,
 	SHOW_BADGES = true,
 	SHOW_SQUARE_HIGHLIGHTS = true,
@@ -32,11 +32,16 @@ M.CFG = {
 	SHOW_HANGING_RING = true,
 	SHOW_FATAL_GAPS = true,
 	AUTO_TRAP_SCAN = true,
+	ANTI_DRAW = true,
+	CONTEMPT = 55, -- centipawn bias anti-draw
 	USE_LICHESS_FALLBACK = true,
 	USE_LOCAL_ENGINE = true,
 	STOCKFISH_DEPTH = 15,
+	LOCAL_MAX_DEPTH = 5,
+	LOCAL_MAX_NODES = 28000,
+	LOCAL_TIME_BUDGET = 1.25,
 	MAX_RETRIES = 2,
-	LOOP_INTERVAL = 0.25,
+	LOOP_INTERVAL = 0.22,
 	SYMBOL_MODE = "UNICODE", -- "UNICODE" | "CLASSIC"
 	SYMBOL_SCALE = 1.0,
 	SOUND_ENABLED = true,
@@ -46,19 +51,20 @@ M.CFG = {
 	TOGGLE_UI_KEY = Enum.KeyCode.RightShift,
 	UNLOAD_KEY = Enum.KeyCode.End,
 	THEME = {
-		BG = Color3.fromRGB(20, 20, 24),
-		HEADER = Color3.fromRGB(28, 28, 34),
-		CARD = Color3.fromRGB(36, 36, 44),
-		CARD_ALT = Color3.fromRGB(48, 48, 58),
-		BORDER = Color3.fromRGB(72, 72, 88),
-		TEXT = Color3.fromRGB(240, 240, 245),
-		MUTED = Color3.fromRGB(160, 162, 174),
-		ACCENT = Color3.fromRGB(129, 182, 76),
-		ACCENT_DARK = Color3.fromRGB(20, 32, 14),
-		TEAL = Color3.fromRGB(38, 166, 154),
-		AMBER = Color3.fromRGB(244, 180, 62),
-		PURPLE = Color3.fromRGB(142, 96, 214),
-		SPECTATE = Color3.fromRGB(64, 142, 224),
+		BG = Color3.fromRGB(16, 17, 22),
+		HEADER = Color3.fromRGB(24, 26, 34),
+		CARD = Color3.fromRGB(32, 34, 44),
+		CARD_ALT = Color3.fromRGB(44, 46, 58),
+		BORDER = Color3.fromRGB(76, 80, 102),
+		TEXT = Color3.fromRGB(242, 244, 250),
+		MUTED = Color3.fromRGB(156, 160, 176),
+		ACCENT = Color3.fromRGB(118, 204, 86),
+		ACCENT_DARK = Color3.fromRGB(18, 30, 14),
+		TEAL = Color3.fromRGB(38, 186, 174),
+		AMBER = Color3.fromRGB(248, 186, 62),
+		PURPLE = Color3.fromRGB(152, 98, 232),
+		DANGER = Color3.fromRGB(248, 92, 92),
+		SPECTATE = Color3.fromRGB(64, 152, 238),
 	},
 }
 
@@ -66,8 +72,7 @@ local function loadSettings()
 	if type(isfile) ~= "function" or type(readfile) ~= "function" then return end
 	if not isfile(SETTINGS_FILE) then return end
 	pcall(function()
-		local raw = readfile(SETTINGS_FILE)
-		local data = HttpService:JSONDecode(raw)
+		local data = HttpService:JSONDecode(readfile(SETTINGS_FILE))
 		if type(data) ~= "table" then return end
 		for k, v in pairs(data) do
 			if M.CFG[k] ~= nil and type(M.CFG[k]) == type(v) then
@@ -80,57 +85,59 @@ end
 M.saveSettings = function()
 	if type(writefile) ~= "function" then return end
 	pcall(function()
-		local dump = {
+		writefile(SETTINGS_FILE, HttpService:JSONEncode({
 			HINTS_ENABLED = M.CFG.HINTS_ENABLED,
 			SHOW_BADGES = M.CFG.SHOW_BADGES,
 			SHOW_SQUARE_HIGHLIGHTS = M.CFG.SHOW_SQUARE_HIGHLIGHTS,
 			SHOW_CHECK_RING = M.CFG.SHOW_CHECK_RING,
 			SHOW_HANGING_RING = M.CFG.SHOW_HANGING_RING,
 			SHOW_FATAL_GAPS = M.CFG.SHOW_FATAL_GAPS,
+			ANTI_DRAW = M.CFG.ANTI_DRAW,
+			CONTEMPT = M.CFG.CONTEMPT,
 			STOCKFISH_DEPTH = M.CFG.STOCKFISH_DEPTH,
 			SYMBOL_MODE = M.CFG.SYMBOL_MODE,
 			SOUND_ENABLED = M.CFG.SOUND_ENABLED,
-		}
-		writefile(SETTINGS_FILE, HttpService:JSONEncode(dump))
+		}))
 	end)
 end
 loadSettings()
 
 M.BADGES = {
-	BRILLIANT    = { label="BRILLIANT",    sym="!!",  alt="!!",  color=Color3.fromRGB(27, 172, 166),  desc="Pengorbanan brilian!" },
-	POISONED     = { label="POISONED",     sym="☠",   alt="TR",  color=Color3.fromRGB(148, 42, 186),  desc="Umpan beracun mematikan!" },
-	EXCHANGE_SAC = { label="EXCH SAC",     sym="!?",  alt="XS",  color=Color3.fromRGB(46, 158, 176),  desc="Korban kualitas strategis." },
-	GREEK_GIFT   = { label="GREEK GIFT",   sym="⚔",   alt="GG",  color=Color3.fromRGB(224, 92, 42),   desc="Serangan klasik h7/h2!" },
-	GREAT        = { label="GREAT",        sym="!",   alt="!",   color=Color3.fromRGB(92, 139, 176),  desc="Langkah sangat kuat." },
-	BEST         = { label="BEST",         sym="★",   alt="*",   color=Color3.fromRGB(129, 182, 76),  desc="Langkah terbaik mesin." },
-	EXCELLENT    = { label="EXCELLENT",    sym="✓",   alt="OK",  color=Color3.fromRGB(150, 188, 75),  desc="Langkah sangat rapi." },
-	GOOD         = { label="GOOD",         sym="•",   alt=".",   color=Color3.fromRGB(130, 148, 118), desc="Langkah cukup solid." },
-	BOOK         = { label="BOOK",         sym="📖",  alt="BK",  color=Color3.fromRGB(168, 136, 101), desc="Teori pembukaan standar." },
-	GAMBIT       = { label="GAMBIT",       sym="⚐",   alt="GB",  color=Color3.fromRGB(196, 128, 56),  desc="Pembukaan agresif." },
-	OPENING_TRAP = { label="OPEN TRAP",    sym="⚑",   alt="OT",  color=Color3.fromRGB(196, 82, 136),  desc="Jebakan pembukaan!" },
-	INACCURACY   = { label="INACCURACY",   sym="?!",  alt="?!",  color=Color3.fromRGB(240, 193, 92),  desc="Kurang akurat.", darkText=true },
-	MISTAKE      = { label="MISTAKE",      sym="?",   alt="?",   color=Color3.fromRGB(229, 143, 42),  desc="Kesalahan cukup fatal." },
-	MISS         = { label="MISS",         sym="✕",   alt="X",   color=Color3.fromRGB(238, 107, 102), desc="Peluang besar terlewat." },
-	MISSED_WIN   = { label="MISSED WIN",   sym="⊘",   alt="MW",  color=Color3.fromRGB(214, 72, 72),   desc="Skakmat / menang lepas!" },
-	BLUNDER      = { label="BLUNDER",      sym="??",  alt="??",  color=Color3.fromRGB(202, 52, 49),   desc="Blunder berat!" },
-	MEGA_BLUNDER = { label="MEGA BLUNDER", sym="???", alt="MB",  color=Color3.fromRGB(142, 18, 28),   desc="Kesalahan penghancur game." },
-	CHECK        = { label="CHECK",        sym="+",   alt="+",   color=Color3.fromRGB(218, 92, 52),   desc="Memberikan skak." },
-	DOUBLE_CHECK = { label="DBL CHECK",    sym="++",  alt="++",  color=Color3.fromRGB(224, 58, 58),   desc="Skak ganda mematikan!" },
-	DISCOVERED   = { label="DISCOVERED",   sym="⇄",   alt="DC",  color=Color3.fromRGB(186, 86, 214),  desc="Skak terungkap!" },
-	CHECKMATE    = { label="CHECKMATE",    sym="#",   alt="#",   color=Color3.fromRGB(226, 178, 38),  desc="Skakmat! Game selesai.", darkText=true },
-	MATE_NET     = { label="MATE NET",     sym="M",   alt="M+",  color=Color3.fromRGB(216, 62, 92),   desc="Jaring skakmat terdeteksi!" },
-	SMOTHERED    = { label="SMOTHERED",    sym="♞#",  alt="SM",  color=Color3.fromRGB(236, 192, 48),  desc="Skakmat tercekik!", darkText=true },
-	BACK_RANK    = { label="BACK RANK",    sym="♜#",  alt="BR",  color=Color3.fromRGB(218, 66, 66),   desc="Skakmat baris belakang!" },
-	FORK         = { label="FORK",         sym="Ψ",   alt="FK",  color=Color3.fromRGB(168, 86, 224),  desc="Serangan bercabang!" },
-	PIN          = { label="PIN",          sym="⟐",   alt="PN",  color=Color3.fromRGB(92, 128, 224),  desc="Bidak lawan terkunci." },
-	SKEWER       = { label="SKEWER",       sym="⇒",   alt="SK",  color=Color3.fromRGB(82, 162, 228),  desc="Menusuk 2 bidak segaris." },
-	TRAP         = { label="TRAP",         sym="⚠",   alt="TR",  color=Color3.fromRGB(218, 64, 152),  desc="Jebakan taktis!" },
-	PROMOTION    = { label="PROMOTION",    sym="♛",   alt="PR",  color=Color3.fromRGB(232, 184, 52),  desc="Promosi ke Menteri!", darkText=true },
-	UNDERPROMO   = { label="UNDERPROMO",   sym="♞",   alt="UP",  color=Color3.fromRGB(116, 156, 228), desc="Promosi taktis khusus." },
-	CASTLING     = { label="CASTLING",     sym="O-O", alt="OO",  color=Color3.fromRGB(86, 178, 132),  desc="Amankan Raja dengan rokade." },
-	EN_PASSANT   = { label="EN PASSANT",   sym="EP",  alt="EP",  color=Color3.fromRGB(72, 188, 174),  desc="Tangkapan en passant!" },
-	ROOK_7TH     = { label="ROOK 7TH",     sym="R7",  alt="R7",  color=Color3.fromRGB(96, 158, 198),  desc="Benteng kuasai baris 7." },
-	INITIATIVE   = { label="INITIATIVE",   sym="↑",   alt="IN",  color=Color3.fromRGB(116, 184, 92),  desc="Tekanan serangan meningkat." },
+	BRILLIANT    = { label="BRILLIANT",    sym="!!",  alt="!!",  color=Color3.fromRGB(27, 178, 172),  desc="Pengorbanan brilian!" },
+	POISONED     = { label="POISONED",     sym="☠",   alt="TR",  color=Color3.fromRGB(154, 42, 196),  desc="Umpan beracun mematikan!" },
+	EXCHANGE_SAC = { label="EXCH SAC",     sym="!?",  alt="XS",  color=Color3.fromRGB(46, 162, 184),  desc="Korban kualitas strategis." },
+	GREEK_GIFT   = { label="GREEK GIFT",   sym="⚔",   alt="GG",  color=Color3.fromRGB(232, 92, 42),   desc="Serangan klasik h7/h2!" },
+	GREAT        = { label="GREAT",        sym="!",   alt="!",   color=Color3.fromRGB(88, 146, 192),  desc="Langkah sangat kuat." },
+	BEST         = { label="BEST",         sym="★",   alt="*",   color=Color3.fromRGB(118, 204, 86),  desc="Langkah terbaik mesin." },
+	ANTI_DRAW    = { label="ANTI-DRAW",    sym="↗",   alt="AD",  color=Color3.fromRGB(56, 204, 152),  desc="Hindari seri, jaga peluang menang!" },
+	EXCELLENT    = { label="EXCELLENT",    sym="✓",   alt="OK",  color=Color3.fromRGB(148, 192, 76),  desc="Langkah sangat rapi." },
+	GOOD         = { label="GOOD",         sym="•",   alt=".",   color=Color3.fromRGB(130, 148, 122), desc="Langkah cukup solid." },
+	BOOK         = { label="BOOK",         sym="📖",  alt="BK",  color=Color3.fromRGB(172, 138, 102), desc="Teori pembukaan standar." },
+	GAMBIT       = { label="GAMBIT",       sym="⚐",   alt="GB",  color=Color3.fromRGB(204, 132, 56),  desc="Pembukaan agresif." },
+	OPENING_TRAP = { label="OPEN TRAP",    sym="⚑",   alt="OT",  color=Color3.fromRGB(206, 82, 142),  desc="Jebakan pembukaan!" },
+	INACCURACY   = { label="INACCURACY",   sym="?!",  alt="?!",  color=Color3.fromRGB(244, 196, 92),  desc="Kurang akurat.", darkText=true },
+	MISTAKE      = { label="MISTAKE",      sym="?",   alt="?",   color=Color3.fromRGB(232, 144, 42),  desc="Kesalahan cukup fatal." },
+	MISS         = { label="MISS",         sym="✕",   alt="X",   color=Color3.fromRGB(242, 108, 102), desc="Peluang besar terlewat." },
+	MISSED_WIN   = { label="MISSED WIN",   sym="⊘",   alt="MW",  color=Color3.fromRGB(218, 68, 68),   desc="Skakmat / menang lepas!" },
+	BLUNDER      = { label="BLUNDER",      sym="??",  alt="??",  color=Color3.fromRGB(206, 48, 48),   desc="Blunder berat!" },
+	MEGA_BLUNDER = { label="MEGA BLUNDER", sym="???", alt="MB",  color=Color3.fromRGB(148, 18, 28),   desc="Kesalahan penghancur game." },
+	CHECK        = { label="CHECK",        sym="+",   alt="+",   color=Color3.fromRGB(224, 92, 52),   desc="Memberikan skak." },
+	DOUBLE_CHECK = { label="DBL CHECK",    sym="++",  alt="++",  color=Color3.fromRGB(232, 56, 56),   desc="Skak ganda mematikan!" },
+	DISCOVERED   = { label="DISCOVERED",   sym="⇄",   alt="DC",  color=Color3.fromRGB(192, 86, 224),  desc="Skak terungkap!" },
+	CHECKMATE    = { label="CHECKMATE",    sym="#",   alt="#",   color=Color3.fromRGB(234, 184, 38),  desc="Skakmat! Game selesai.", darkText=true },
+	MATE_NET     = { label="MATE NET",     sym="M",   alt="M+",  color=Color3.fromRGB(222, 62, 96),   desc="Jaring skakmat terdeteksi!" },
+	SMOTHERED    = { label="SMOTHERED",    sym="♞#",  alt="SM",  color=Color3.fromRGB(242, 198, 48),  desc="Skakmat tercekik!", darkText=true },
+	BACK_RANK    = { label="BACK RANK",    sym="♜#",  alt="BR",  color=Color3.fromRGB(224, 64, 64),   desc="Skakmat baris belakang!" },
+	FORK         = { label="FORK",         sym="Ψ",   alt="FK",  color=Color3.fromRGB(172, 86, 232),  desc="Serangan bercabang!" },
+	PIN          = { label="PIN",          sym="⟐",   alt="PN",  color=Color3.fromRGB(92, 132, 232),  desc="Bidak lawan terkunci." },
+	SKEWER       = { label="SKEWER",       sym="⇒",   alt="SK",  color=Color3.fromRGB(82, 168, 236),  desc="Menusuk 2 bidak segaris." },
+	TRAP         = { label="TRAP",         sym="⚠",   alt="TR",  color=Color3.fromRGB(224, 64, 158),  desc="Jebakan taktis!" },
+	PROMOTION    = { label="PROMOTION",    sym="♛",   alt="PR",  color=Color3.fromRGB(238, 188, 52),  desc="Promosi ke Menteri!", darkText=true },
+	UNDERPROMO   = { label="UNDERPROMO",   sym="♞",   alt="UP",  color=Color3.fromRGB(118, 162, 234), desc="Promosi taktis khusus." },
+	CASTLING     = { label="CASTLING",     sym="O-O", alt="OO",  color=Color3.fromRGB(86, 184, 134),  desc="Amankan Raja dengan rokade." },
+	EN_PASSANT   = { label="EN PASSANT",   sym="EP",  alt="EP",  color=Color3.fromRGB(72, 194, 178),  desc="Tangkapan en passant!" },
+	ROOK_7TH     = { label="ROOK 7TH",     sym="R7",  alt="R7",  color=Color3.fromRGB(96, 162, 204),  desc="Benteng kuasai baris 7." },
+	INITIATIVE   = { label="INITIATIVE",   sym="↑",   alt="IN",  color=Color3.fromRGB(118, 192, 92),  desc="Tekanan serangan meningkat." },
 }
 
 M.getBadgeSymbol = function(badge)
@@ -138,7 +145,6 @@ M.getBadgeSymbol = function(badge)
 	return (M.CFG.SYMBOL_MODE == "CLASSIC") and (badge.alt or badge.sym) or (badge.sym or badge.alt)
 end
 
--- Auto-hook Engine & App dari GC jika belum disediakan
 M.Engine = M.Engine or { WHITE = 1, BLACK = 2 }
 M.App = M.App or {}
 
