@@ -1,622 +1,675 @@
--- 02_core_engine.lua (v19.0 Sovereign: TT + Killer + History + QSearch + Fatal Gap Evaluator)
+-- 04_overlay_ui_main.lua (v19.0 Sovereign: Shadow Brackets + SKAK Crosshair + Fatal Gaps + Live Eval Bar)
 local env = (type(getgenv) == "function" and getgenv()) or _G
-local M = assert(env.RoChessMod, "Load 01_config_badges.lua terlebih dahulu")
-local Engine, App = M.Engine, M.App
+local M = assert(env.RoChessMod, "Load 01, 02 & 03 terlebih dahulu")
+local S, CFG, App, Engine = M.Services, M.CFG, M.App, M.Engine
+local BU, Ad = M.BoardUtil, M.Adapter
 
-local PIECE_MAP = { P=1, N=2, B=3, R=4, Q=5, K=6, p=-1, n=-2, b=-3, r=-4, q=-5, k=-6 }
-local PIECE_CHR = { [1]="P",[2]="N",[3]="B",[4]="R",[5]="Q",[6]="K",[-1]="p",[-2]="n",[-3]="b",[-4]="r",[-5]="q",[-6]="k",[0]="." }
-local PIECE_VAL = { [0]=0,[1]=1,[2]=3,[3]=3,[4]=5,[5]=9,[6]=0 }
-local PIECE_CP  = { [0]=0,[1]=100,[2]=325,[3]=345,[4]=505,[5]=930,[6]=20000 }
-local FILES     = { "a","b","c","d","e","f","g","h" }
-local KNIGHT_D  = { {1,2},{2,1},{2,-1},{1,-2},{-1,-2},{-2,-1},{-2,1},{-1,2} }
-local KING_D    = { {-1,-1},{0,-1},{1,-1},{-1,0},{1,0},{-1,1},{0,1},{1,1} }
-local BISHOP_D  = { {1,1},{1,-1},{-1,1},{-1,-1} }
-local ROOK_D    = { {1,0},{-1,0},{0,1},{0,-1} }
-local QUEEN_D   = { {1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1} }
+if CFG.SHOW_FATAL_GAPS == nil then CFG.SHOW_FATAL_GAPS = true end
 
-M.PIECE_VAL, M.PIECE_CP = PIECE_VAL, PIECE_CP
-M.DIRS = { KNIGHT=KNIGHT_D, KING=KING_D, BISHOP=BISHOP_D, ROOK=ROOK_D, QUEEN=QUEEN_D }
-
-local BU = {}
-M.BoardUtil = BU
-
-function BU.algToFR(a)
-	if type(a) ~= "string" or #a < 2 then return nil end
-	local f, r = string.byte(a:sub(1,1):lower()) - 96, tonumber(a:sub(2,2))
-	if not f or not r or f<1 or f>8 or r<1 or r>8 then return nil end
-	return f, r
+-- Audio SFX
+local sfxMate = Instance.new("Sound")
+sfxMate.SoundId, sfxMate.Volume, sfxMate.Parent = CFG.SFX_CHECKMATE, CFG.SOUND_VOLUME, S.SoundService
+local sfxOver = Instance.new("Sound")
+sfxOver.SoundId, sfxOver.Volume, sfxOver.Parent = CFG.SFX_GAME_OVER, CFG.SOUND_VOLUME, S.SoundService
+local function playSfx(kind)
+	if not CFG.SOUND_ENABLED then return end
+	local t = (kind == "mate") and sfxMate or sfxOver
+	pcall(function() t.Volume = CFG.SOUND_VOLUME; t.TimePosition = 0; t:Play() end)
 end
-function BU.frToSq(f, r) return (r - 1) * 8 + f end
-function BU.sqToFR(sq) local i = sq - 1; return (i % 8) + 1, math.floor(i / 8) + 1 end
-function BU.sqToAlg(sq)
-	if not sq or sq < 1 or sq > 64 then return nil end
-	local f, r = BU.sqToFR(sq); return FILES[f] .. tostring(r)
-end
-function BU.algToSq(a) local f, r = BU.algToFR(a); return f and BU.frToSq(f, r) or nil end
-function BU.splitFen(fen)
-	local p = {}; for t in string.gmatch(fen or "", "%S+") do p[#p+1] = t end; return p
-end
-function BU.normFen(fen)
-	local p = BU.splitFen(fen)
-	return (#p >= 4) and (p[1].." "..p[2].." "..p[3].." "..p[4]) or (fen or "")
-end
-
-function BU.parseFen(fen)
-	local p = BU.splitFen(fen)
-	if #p < 2 then return nil end
-	local g = table.create(64, 0)
-	local r, f = 8, 1
-	for i = 1, #p[1] do
-		local c = p[1]:sub(i, i)
-		if c == "/" then r -= 1; f = 1
-		else
-			local n = tonumber(c)
-			if n then f += n
-			else
-				local v = PIECE_MAP[c]
-				if v and f>=1 and f<=8 and r>=1 and r<=8 then g[(r-1)*8+f] = v end
-				f += 1
-			end
-		end
-	end
-	local cStr, epStr = p[3] or "-", p[4] or "-"
-	local wK, bK
-	for sq = 1, 64 do if g[sq] == 6 then wK = sq elseif g[sq] == -6 then bK = sq end end
-	return {
-		board = g, side = (p[2] == "b") and -1 or 1,
-		cWK = cStr:find("K",1,true)~=nil, cWQ = cStr:find("Q",1,true)~=nil,
-		cBK = cStr:find("k",1,true)~=nil, cBQ = cStr:find("q",1,true)~=nil,
-		ep = (epStr ~= "-") and BU.algToSq(epStr) or nil,
-		half = tonumber(p[5]) or 0, full = tonumber(p[6]) or 1,
-		wKing = wK, bKing = bK,
-	}
-end
-
-function BU.clone(bs)
-	local g = table.create(64, 0); for i = 1, 64 do g[i] = bs.board[i] end
-	return {
-		board=g, side=bs.side, cWK=bs.cWK, cWQ=bs.cWQ, cBK=bs.cBK, cBQ=bs.cBQ,
-		ep=bs.ep, half=bs.half, full=bs.full, wKing=bs.wKing, bKing=bs.bKing,
-	}
-end
-
-function BU.toFen(bs)
-	local ranks = {}
-	for r = 8, 1, -1 do
-		local e, s = 0, ""
-		for f = 1, 8 do
-			local p = bs.board[(r-1)*8+f]
-			if p == 0 then e += 1 else if e>0 then s..=e; e=0 end; s..=PIECE_CHR[p] end
-		end
-		if e>0 then s..=e end
-		ranks[#ranks+1] = s
-	end
-	local c = (bs.cWK and "K" or "")..(bs.cWQ and "Q" or "")..(bs.cBK and "k" or "")..(bs.cBQ and "q" or "")
-	return string.format("%s %s %s %s %d %d", table.concat(ranks,"/"), bs.side==1 and "w" or "b", c=="" and "-" or c, bs.ep and BU.sqToAlg(bs.ep) or "-", bs.half or 0, bs.full or 1)
-end
-
--- Hash posisi super cepat untuk Transposition Table
-function BU.fastHash(bs)
-	local g = bs.board
-	local parts = table.create(66)
-	for i = 1, 64 do parts[i] = PIECE_CHR[g[i]] end
-	parts[65] = (bs.side == 1) and "w" or "b"
-	parts[66] = (bs.ep or 0)
-	return table.concat(parts)
-end
-
-function BU.getAttackers(bs, sq, by)
-	local list, g = {}, bs.board
-	local tf, tr = BU.sqToFR(sq)
-	local pr = tr - by
-	if pr>=1 and pr<=8 then
-		if tf>1 and g[(pr-1)*8+(tf-1)]==by then list[#list+1]=(pr-1)*8+(tf-1) end
-		if tf<8 and g[(pr-1)*8+(tf+1)]==by then list[#list+1]=(pr-1)*8+(tf+1) end
-	end
-	for _, d in ipairs(KNIGHT_D) do
-		local nf, nr = tf+d[1], tr+d[2]
-		if nf>=1 and nf<=8 and nr>=1 and nr<=8 and g[(nr-1)*8+nf]==by*2 then list[#list+1]=(nr-1)*8+nf end
-	end
-	for _, d in ipairs(KING_D) do
-		local nf, nr = tf+d[1], tr+d[2]
-		if nf>=1 and nf<=8 and nr>=1 and nr<=8 and g[(nr-1)*8+nf]==by*6 then list[#list+1]=(nr-1)*8+nf end
-	end
-	for _, d in ipairs(BISHOP_D) do
-		local nf, nr = tf+d[1], tr+d[2]
-		while nf>=1 and nf<=8 and nr>=1 and nr<=8 do
-			local p = g[(nr-1)*8+nf]
-			if p ~= 0 then if p==by*3 or p==by*5 then list[#list+1]=(nr-1)*8+nf end; break end
-			nf += d[1]; nr += d[2]
-		end
-	end
-	for _, d in ipairs(ROOK_D) do
-		local nf, nr = tf+d[1], tr+d[2]
-		while nf>=1 and nf<=8 and nr>=1 and nr<=8 do
-			local p = g[(nr-1)*8+nf]
-			if p ~= 0 then if p==by*4 or p==by*5 then list[#list+1]=(nr-1)*8+nf end; break end
-			nf += d[1]; nr += d[2]
-		end
-	end
-	return list
-end
-
-function BU.isAttacked(bs, sq, by) return #BU.getAttackers(bs, sq, by) > 0 end
-function BU.inCheck(bs, side)
-	local k = (side==1) and bs.wKing or bs.bKing
-	return k and BU.isAttacked(bs, k, -side) or false
-end
-
-function BU.applyUci(bs, uci)
-	if not bs or type(uci)~="string" or #uci<4 then return nil end
-	local fSq, tSq = BU.algToSq(uci:sub(1,2)), BU.algToSq(uci:sub(3,4))
-	if not fSq or not tSq then return nil end
-	local promo = (#uci>=5) and uci:sub(5,5):lower() or nil
-	local nb = BU.clone(bs)
-	local g, moving = nb.board, nb.board[fSq]
-	if moving == 0 then return nil end
-	local side, pt = (moving>0) and 1 or -1, math.abs(moving)
-	local ff, fr = BU.sqToFR(fSq)
-	local tf, tr = BU.sqToFR(tSq)
-	local cap, isEP, isCastle = g[tSq], false, false
-
-	if pt==1 and nb.ep==tSq and cap==0 and ff~=tf then
-		local epCap = (fr-1)*8+tf; cap = g[epCap]; g[epCap] = 0; isEP = true
-	end
-	g[fSq] = 0
-	if pt==1 and (tr==8 or tr==1) then
-		g[tSq] = side * (({q=5,r=4,b=3,n=2})[promo or "q"] or 5)
-	else
-		g[tSq] = moving
-	end
-	if pt==6 and math.abs(tf-ff)==2 then
-		isCastle = true
-		if tf==7 then g[(fr-1)*8+6]=g[(fr-1)*8+8]; g[(fr-1)*8+8]=0
-		else g[(fr-1)*8+4]=g[(fr-1)*8+1]; g[(fr-1)*8+1]=0 end
-	end
-	if pt==6 then
-		if side==1 then nb.wKing=tSq; nb.cWK=false; nb.cWQ=false
-		else nb.bKing=tSq; nb.cBK=false; nb.cBQ=false end
-	end
-	if fSq==1 or tSq==1 then nb.cWQ=false end; if fSq==8 or tSq==8 then nb.cWK=false end
-	if fSq==57 or tSq==57 then nb.cBQ=false end; if fSq==64 or tSq==64 then nb.cBK=false end
-	nb.ep = (pt==1 and math.abs(tr-fr)==2) and ((fr+(tr-fr)/2-1)*8+ff) or nil
-	nb.half = (pt==1 or cap~=0) and 0 or ((nb.half or 0)+1)
-	if side==-1 then nb.full = (nb.full or 1)+1 end
-	nb.side = -side
-	return nb, { moving=moving, pType=pt, side=side, fromSq=fSq, toSq=tSq, captured=cap, promo=promo, isEP=isEP, isCastle=isCastle, uci=uci }
-end
-
-local function pushLegal(bs, list, fSq, tSq, promo)
-	local uci = BU.sqToAlg(fSq)..BU.sqToAlg(tSq)..(promo or "")
-	local nb, meta = BU.applyUci(bs, uci)
-	if nb and not BU.inCheck(nb, bs.side) then
-		list[#list+1] = { uci=uci, fromSq=fSq, toSq=tSq, moving=bs.board[fSq], captured=meta.captured, promo=promo, isEP=meta.isEP, isCastle=meta.isCastle }
-	end
-end
-
-function BU.genLegal(bs, capturesOnly)
-	local list, side, g = {}, bs.side, bs.board
-	for sq = 1, 64 do
-		local p = g[sq]
-		if p * side > 0 then
-			local pt, f, r = math.abs(p), BU.sqToFR(sq)
-			if pt == 1 then
-				local nr = r + side
-				if nr>=1 and nr<=8 then
-					if not capturesOnly then
-						local oSq = (nr-1)*8+f
-						if g[oSq]==0 then
-							if nr==8 or nr==1 then pushLegal(bs,list,sq,oSq,"q"); pushLegal(bs,list,sq,oSq,"n")
-							else
-								pushLegal(bs,list,sq,oSq,nil)
-								if r==(side==1 and 2 or 7) and g[(r+2*side-1)*8+f]==0 then pushLegal(bs,list,sq,(r+2*side-1)*8+f,nil) end
-							end
-						end
-					elseif nr==8 or nr==1 then
-						local oSq = (nr-1)*8+f
-						if g[oSq]==0 then pushLegal(bs,list,sq,oSq,"q") end
-					end
-					for _, df in ipairs({-1,1}) do
-						local nf = f+df
-						if nf>=1 and nf<=8 then
-							local cSq = (nr-1)*8+nf
-							if g[cSq]*side<0 or (bs.ep and cSq==bs.ep) then
-								if nr==8 or nr==1 then pushLegal(bs,list,sq,cSq,"q"); pushLegal(bs,list,sq,cSq,"n")
-								else pushLegal(bs,list,sq,cSq,nil) end
-							end
-						end
-					end
-				end
-			elseif pt == 2 then
-				for _, d in ipairs(KNIGHT_D) do
-					local nf, nr = f+d[1], r+d[2]
-					if nf>=1 and nf<=8 and nr>=1 and nr<=8 then
-						local occ = g[(nr-1)*8+nf]
-						if (capturesOnly and occ*side<0) or (not capturesOnly and occ*side<=0) then
-							pushLegal(bs,list,sq,(nr-1)*8+nf,nil)
-						end
-					end
-				end
-			elseif pt>=3 and pt<=5 then
-				local dirs = (pt==3) and BISHOP_D or ((pt==4) and ROOK_D or QUEEN_D)
-				for _, d in ipairs(dirs) do
-					local nf, nr = f+d[1], r+d[2]
-					while nf>=1 and nf<=8 and nr>=1 and nr<=8 do
-						local tSq, occ = (nr-1)*8+nf, g[(nr-1)*8+nf]
-						if occ==0 then
-							if not capturesOnly then pushLegal(bs,list,sq,tSq,nil) end
-						else
-							if occ*side<0 then pushLegal(bs,list,sq,tSq,nil) end
-							break
-						end
-						nf+=d[1]; nr+=d[2]
-					end
-				end
-			elseif pt == 6 then
-				for _, d in ipairs(KING_D) do
-					local nf, nr = f+d[1], r+d[2]
-					if nf>=1 and nf<=8 and nr>=1 and nr<=8 then
-						local occ = g[(nr-1)*8+nf]
-						if (capturesOnly and occ*side<0) or (not capturesOnly and occ*side<=0) then
-							pushLegal(bs,list,sq,(nr-1)*8+nf,nil)
-						end
-					end
-				end
-				if not capturesOnly and not BU.inCheck(bs, side) then
-					if side==1 and sq==5 then
-						if bs.cWK and g[6]==0 and g[7]==0 and g[8]==4 and not BU.isAttacked(bs,6,-1) and not BU.isAttacked(bs,7,-1) then pushLegal(bs,list,5,7,nil) end
-						if bs.cWQ and g[4]==0 and g[3]==0 and g[2]==0 and g[1]==4 and not BU.isAttacked(bs,4,-1) and not BU.isAttacked(bs,3,-1) then pushLegal(bs,list,5,3,nil) end
-					elseif side==-1 and sq==61 then
-						if bs.cBK and g[62]==0 and g[63]==0 and g[64]==-4 and not BU.isAttacked(bs,62,1) and not BU.isAttacked(bs,63,1) then pushLegal(bs,list,61,63,nil) end
-						if bs.cBQ and g[60]==0 and g[59]==0 and g[58]==0 and g[57]==-4 and not BU.isAttacked(bs,60,1) and not BU.isAttacked(bs,59,1) then pushLegal(bs,list,61,59,nil) end
-					end
-				end
-			end
-		end
-	end
-	return list
-end
-
-function BU.isCheckmate(bs) return bs and BU.inCheck(bs, bs.side) and #BU.genLegal(bs, false)==0 end
-function BU.isStalemate(bs) return bs and not BU.inCheck(bs, bs.side) and #BU.genLegal(bs, false)==0 end
-function BU.pretty(bs, uci)
-	if not uci or #uci<4 or not bs then return uci or "-" end
-	local fSq, tSq = BU.algToSq(uci:sub(1,2)), BU.algToSq(uci:sub(3,4))
-	if not fSq or not tSq then return uci end
-	local pt = math.abs(bs.board[fSq])
-	local ff = BU.sqToFR(fSq); local tf = BU.sqToFR(tSq)
-	local s
-	if pt==6 and math.abs(tf-ff)==2 then s = (uci:sub(3,3)=="g") and "O-O" or "O-O-O"
-	else
-		local cap = bs.board[tSq]~=0 or (pt==1 and bs.ep==tSq)
-		if pt==1 then s = cap and (uci:sub(1,1).."x"..uci:sub(3,4)) or uci:sub(3,4)
-		else s = (({[2]="N",[3]="B",[4]="R",[5]="Q",[6]="K"})[pt] or "")..(cap and "x" or "")..uci:sub(3,4) end
-		if #uci>=5 then s..="="..uci:sub(5,5):upper() end
-	end
-	local nb = BU.applyUci(bs, uci)
-	if nb and BU.inCheck(nb, nb.side) then s..=(#BU.genLegal(nb, false)==0) and "#" or "+" end
-	return s
-end
-
-M.Adapter = {
-	getFen = function(sess)
-		if not sess or not sess.engine then return nil end
-		local ok, f = pcall(function() return sess.engine:getFen() end)
-		return (ok and type(f)=="string" and #f>10) and f or nil
-	end,
-	isSpectating = function(sess)
-		if not sess then return false end
-		return sess.spectating==true or sess.isSpectator==true or sess.kind=="spectate" or (sess.kind~="bot" and sess.kind~="online")
-	end,
-	isMyTurn = function(sess, fen)
-		if type(sess.isMyTurn)=="function" then
-			local ok, r = pcall(sess.isMyTurn, sess)
-			if ok and r==true then return true end
-		end
-		local c = type(fen)=="string" and fen:match("%s([wb])%s")
-		return (c=="w" and sess.myColor==Engine.WHITE) or (c=="b" and sess.myColor==Engine.BLACK)
-	end,
-	isFlipped = function(sess)
-		local b = App.board
-		if b and (b.flipped==true or b.orientation=="black") then return true end
-		return sess and sess.myColor == Engine.BLACK
-	end,
-}
 
 -- ============================================================================
--- SOVEREIGN MINI-ENGINE v19 (TT + Killers + History + QSearch + King Safety)
+-- OVERLAY v19: SHADOW BRACKETS + DOUBLE FRAME + SKAK CROSSHAIR + FATAL GAPS
 -- ============================================================================
-local PST_P = {0,0,0,0,0,0,0,0, 5,10,10,-24,-24,10,10,5, 6,-4,-10,2,2,-10,-4,6, 0,0,0,28,28,0,0,0, 6,6,14,32,32,14,6,6, 14,14,26,38,38,26,14,14, 58,58,58,58,58,58,58,58, 0,0,0,0,0,0,0,0}
-local PST_N = {-52,-40,-30,-30,-30,-30,-40,-52,-40,-20,0,8,8,0,-20,-40,-30,8,16,22,22,16,8,-30,-30,8,22,28,28,22,8,-30,-30,8,22,28,28,22,8,-30,-30,8,16,22,22,16,8,-30,-40,-20,0,0,0,0,-20,-40,-52,-40,-30,-30,-30,-30,-40,-52}
-local PST_B = {-20,-10,-10,-10,-10,-10,-10,-20,-10,8,0,0,0,0,8,-10,-10,12,12,14,14,12,12,-10,-10,0,14,18,18,14,0,-10,-10,8,12,18,18,12,8,-10,-10,0,12,14,14,12,0,-10,-10,8,0,0,0,0,8,-10,-20,-10,-10,-10,-10,-10,-10,-20}
-local PST_R = {0,0,8,12,12,8,0,0,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,12,16,16,16,16,16,16,12,0,0,0,4,4,0,0,0}
-local PST_Q = {-20,-10,-10,-5,-5,-10,-10,-20,-10,0,0,0,0,0,0,-10,-10,0,6,6,6,6,0,-10,-5,0,6,10,10,6,0,-5,-5,0,6,10,10,6,0,-5,-10,0,6,6,6,6,0,-10,-10,0,0,0,0,0,0,-10,-20,-10,-10,-5,-5,-10,-10,-20}
-local PST_K_MID = {22,34,12,0,0,12,34,22, 20,22,0,0,0,0,22,20, -12,-22,-22,-22,-22,-22,-22,-12, -22,-32,-32,-42,-42,-32,-32,-22, -32,-42,-42,-52,-52,-42,-42,-32, -32,-42,-42,-52,-52,-42,-42,-32, -32,-42,-42,-52,-52,-42,-42,-32, -32,-42,-42,-52,-52,-42,-42,-32}
-local PST_K_END = {-50,-30,-30,-30,-30,-30,-30,-50, -30,-30,0,0,0,0,-30,-30, -30,-10,22,32,32,22,-10,-30, -30,-10,32,44,44,32,-10,-30, -30,-10,32,44,44,32,-10,-30, -30,-10,22,32,32,22,-10,-30, -30,-20,-10,0,0,-10,-20,-30, -50,-40,-30,-20,-20,-30,-40,-50}
-local PST_MAP = { [1]=PST_P, [2]=PST_N, [3]=PST_B, [4]=PST_R, [5]=PST_Q }
+local Overlay = {
+	gui = nil,
+	badges = {},
+	highlights = {},
+	rings = {},
+	gaps = {},
+}
 
-local TT, KILLERS, HISTORY = {}, {}, {}
-local TT_MAX = 18000
-local TT_COUNT = 0
+Overlay.gui = Instance.new("ScreenGui")
+Overlay.gui.Name = "RoChessV19Overlay"
+Overlay.gui.ResetOnSpawn = false
+Overlay.gui.IgnoreGuiInset = true
+Overlay.gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+Overlay.gui.DisplayOrder = 15
+Overlay.gui.Parent = M.PlayerGui
 
-local ME = {}
-M.MiniEngine = ME
-
-function ME.clearTables()
-	table.clear(TT); table.clear(KILLERS); table.clear(HISTORY); TT_COUNT = 0
+local function getBoardRoot()
+	local b = App.board
+	if not b then return nil end
+	local root = b.grid or b.squaresFrame or b.boardFrame or b.frame or b.root or b.container or b.gui
+	if typeof(root) ~= "Instance" or not root:IsA("GuiObject") then return nil end
+	if root.AbsoluteSize.X < 60 or root.AbsoluteSize.Y < 60 then return nil end
+	return root
 end
 
--- Evaluasi komprehensif: materi + PST + bishop pair + passed pawn + king shield
-function ME.eval(bs)
-	local s, wB, bB, nonPawn = 0, 0, 0, 0
-	local g = bs.board
-	for sq = 1, 64 do
-		local p = g[sq]
-		if p ~= 0 then
-			local pt = math.abs(p)
-			if pt == 2 or pt == 3 then nonPawn += 1 elseif pt == 4 then nonPawn += 2 elseif pt == 5 then nonPawn += 4 end
-		end
-	end
-	local isEndgame = (nonPawn <= 10)
+local function sqGeo(alg)
+	if type(alg) ~= "string" or #alg < 2 then return nil end
+	local root = getBoardRoot()
+	if not root or not Overlay.gui then return nil end
 
-	for sq = 1, 64 do
-		local p = g[sq]
-		if p ~= 0 then
-			local side, pt = (p > 0) and 1 or -1, math.abs(p)
-			local f, r = BU.sqToFR(sq)
-			local idx = (side == 1) and ((r - 1) * 8 + f) or ((8 - r) * 8 + f)
-			if pt == 3 then if side == 1 then wB += 1 else bB += 1 end end
-			if pt == 6 then
-				local ktbl = isEndgame and PST_K_END or PST_K_MID
-				s += side * (ktbl[idx] or 0)
-				-- Penalti celah kosong tepat di depan Raja saat middlegame
-				if not isEndgame then
-					local shieldR = r + side
-					if shieldR >= 1 and shieldR <= 8 then
-						for df = -1, 1 do
-							local ff = f + df
-							if ff >= 1 and ff <= 8 then
-								local sp = g[(shieldR - 1) * 8 + ff]
-								if sp == side then s += side * 14
-								elseif sp == 0 then s -= side * 16 end
-							end
-						end
-					end
-				end
-			else
-				s += side * (PIECE_CP[pt] + (PST_MAP[pt][idx] or 0))
-				if pt == 1 then
-					local passed = true
-					for rr = r + side, (side == 1 and 8 or 1), side do
-						for df = -1, 1 do
-							local ff = f + df
-							if ff >= 1 and ff <= 8 and g[(rr - 1) * 8 + ff] == -side then
-								passed = false; break
-							end
-						end
-						if not passed then break end
-					end
-					if passed then
-						local adv = (side == 1) and r or (9 - r)
-						s += side * (adv * adv * 4.5)
-					end
-				elseif pt == 4 then
-					if (side == 1 and r == 7) or (side == -1 and r == 2) then s += side * 24 end
-				end
+	local file = string.byte(alg:sub(1, 1):lower()) - 97
+	local rank = (tonumber(alg:sub(2, 2)) or 1) - 1
+	if file < 0 or file > 7 or rank < 0 or rank > 7 then return nil end
+
+	local bg = root:FindFirstAncestorOfClass("ScreenGui")
+	if bg then
+		if Overlay.gui.IgnoreGuiInset ~= bg.IgnoreGuiInset then
+			Overlay.gui.IgnoreGuiInset = bg.IgnoreGuiInset
+		end
+		pcall(function()
+			if Overlay.gui.ScreenInsets ~= bg.ScreenInsets then
+				Overlay.gui.ScreenInsets = bg.ScreenInsets
 			end
-		end
+		end)
 	end
-	if wB >= 2 then s += 42 end
-	if bB >= 2 then s -= 42 end
-	return s * bs.side
+
+	local relX = root.AbsolutePosition.X - Overlay.gui.AbsolutePosition.X
+	local relY = root.AbsolutePosition.Y - Overlay.gui.AbsolutePosition.Y
+	local flip = Ad.isFlipped(App.session)
+	local col = flip and (7 - file) or file
+	local row = flip and rank or (7 - rank)
+	local w, h = root.AbsoluteSize.X / 8, root.AbsoluteSize.Y / 8
+	return { sx = relX + col * w, sy = relY + row * h, w = w, h = h, minDim = math.min(w, h) }
 end
 
-local function ord(m, ttBest, ply)
-	local k1 = KILLERS[ply] and KILLERS[ply][1]
-	local k2 = KILLERS[ply] and KILLERS[ply][2]
-	table.sort(m, function(a, b)
-		local sa = (a.uci == ttBest and 100000 or 0)
-			+ (a.captured ~= 0 and (20000 + PIECE_CP[math.abs(a.captured)] * 10 - PIECE_CP[math.abs(a.moving)]) or 0)
-			+ (a.promo and 18000 or 0)
-			+ (a.uci == k1 and 9000 or (a.uci == k2 and 8000 or 0))
-			+ (HISTORY[a.uci] or 0)
-		local sb = (b.uci == ttBest and 100000 or 0)
-			+ (b.captured ~= 0 and (20000 + PIECE_CP[math.abs(b.captured)] * 10 - PIECE_CP[math.abs(b.moving)]) or 0)
-			+ (b.promo and 18000 or 0)
-			+ (b.uci == k1 and 9000 or (b.uci == k2 and 8000 or 0))
-			+ (HISTORY[b.uci] or 0)
-		return sa > sb
-	end)
+local function badgeRect(alg)
+	local g = sqGeo(alg); if not g then return nil end
+	local d = math.clamp(math.floor(g.minDim * 0.36), 20, 38)
+	local cx = (g.sx + g.w) - (d * 0.22)
+	local cy = g.sy + (d * 0.22)
+	return math.floor(cx - d * 0.5), math.floor(cy - d * 0.5), d
 end
 
-local function qsearch(bs, alpha, beta, cnt, qDepth)
-	cnt.n += 1
-	local stand = ME.eval(bs)
-	if stand >= beta then return beta end
-	if stand > alpha then alpha = stand end
-	if qDepth <= 0 or cnt.n > cnt.max or os.clock() > cnt.deadline then return stand end
-
-	local caps = BU.genLegal(bs, true)
-	if #caps == 0 then return stand end
-	ord(caps, nil, 99)
-	for _, m in ipairs(caps) do
-		local nb = BU.applyUci(bs, m.uci)
-		if nb then
-			local sc = -qsearch(nb, -beta, -alpha, cnt, qDepth - 1)
-			if sc >= beta then return beta end
-			if sc > alpha then alpha = sc end
-		end
-	end
-	return alpha
+local function symSize(d, sym)
+	local len = utf8.len(sym or "") or #(sym or "")
+	local ratio = (len >= 3) and 0.44 or ((len == 2) and 0.54 or 0.66)
+	return math.clamp(math.floor(d * ratio * CFG.SYMBOL_SCALE), 12, math.floor(d * 0.86))
 end
 
-local function ab(bs, d, alpha, beta, cnt, ply)
-	cnt.n += 1
-	if cnt.n > cnt.max or os.clock() > cnt.deadline then
-		cnt.aborted = true
-		return ME.eval(bs)
+local function clearList(list)
+	for i = #list, 1, -1 do
+		if list[i].inst then pcall(list[i].inst.Destroy, list[i].inst) end
+		list[i] = nil
 	end
-	local origAlpha = alpha
-	local h = BU.fastHash(bs)
-	local tte = TT[h]
-	if tte and tte.d >= d then
-		if tte.flag == 0 then return tte.sc
-		elseif tte.flag == 1 and tte.sc > alpha then alpha = tte.sc
-		elseif tte.flag == 2 and tte.sc < beta then beta = tte.sc end
-		if alpha >= beta then return tte.sc end
-	end
-
-	if d <= 0 then return qsearch(bs, alpha, beta, cnt, 4) end
-
-	local mv = BU.genLegal(bs, false)
-	if #mv == 0 then
-		return BU.inCheck(bs, bs.side) and (-25000 + ply) or 0
-	end
-	ord(mv, tte and tte.best or nil, ply)
-
-	local best, bestUci = -30000, mv[1].uci
-	for _, m in ipairs(mv) do
-		local nb = BU.applyUci(bs, m.uci)
-		if nb then
-			local sc = -ab(nb, d - 1, -beta, -alpha, cnt, ply + 1)
-			if cnt.aborted then return best end
-			if sc > best then best = sc; bestUci = m.uci end
-			if sc > alpha then alpha = sc end
-			if alpha >= beta then
-				if m.captured == 0 then
-					local kl = KILLERS[ply] or {}
-					if kl[1] ~= m.uci then kl[2] = kl[1]; kl[1] = m.uci; KILLERS[ply] = kl end
-					HISTORY[m.uci] = (HISTORY[m.uci] or 0) + (d * d)
-				end
-				break
-			end
-		end
-	end
-
-	if TT_COUNT > TT_MAX then table.clear(TT); TT_COUNT = 0 end
-	local flag = (best <= origAlpha) and 2 or ((best >= beta) and 1 or 0)
-	if not TT[h] then TT_COUNT += 1 end
-	TT[h] = { d = d, sc = best, flag = flag, best = bestUci }
-	return best
 end
 
-function ME.search(bs, maxDepth, maxNodes, timeBudget)
-	local mv = bs and BU.genLegal(bs, false)
-	if not mv or #mv == 0 then return nil end
-	local bestM, bestS, doneDepth = mv[1].uci, -30000, 1
-	local deadline = os.clock() + (timeBudget or 1.05)
-	local nodeCap = maxNodes or 18000
-
-	for d = 1, (maxDepth or 4) do
-		ord(mv, bestM, 0)
-		local cnt = { n = 0, max = nodeCap, deadline = deadline, aborted = false }
-		local curBestM, curBestS = mv[1].uci, -30000
-		for _, m in ipairs(mv) do
-			local nb = BU.applyUci(bs, m.uci)
-			if nb then
-				local sc = -ab(nb, d - 1, -30000, -curBestS, cnt, 1)
-				if cnt.aborted then break end
-				if sc > curBestS then curBestS = sc; curBestM = m.uci end
-			end
-		end
-		if not cnt.aborted then
-			bestM, bestS, doneDepth = curBestM, curBestS, d
-			if math.abs(bestS) >= 24000 then break end
-		else
-			break
-		end
-	end
-
-	local cp = (bestS * bs.side) / 100
-	local isM = math.abs(bestS) >= 24000
-	return {
-		best = bestM, pv = bestM, cp = cp,
-		eval = isM and (cp > 0 and "M+" or "M-") or string.format("%+.1f", cp),
-		isMate = isM, depth = doneDepth, source = "Sovereign GM",
+-- Siku penjepit sudut (dengan bayangan gelap agar kontras di petak terang)
+local function addCornerBrackets(parent, col, thick, len, zIdx)
+	local corners = {
+		{ UDim2.fromOffset(0, 0),         UDim2.fromOffset(len, thick) },
+		{ UDim2.fromOffset(0, 0),         UDim2.fromOffset(thick, len) },
+		{ UDim2.new(1, -len, 0, 0),       UDim2.fromOffset(len, thick) },
+		{ UDim2.new(1, -thick, 0, 0),     UDim2.fromOffset(thick, len) },
+		{ UDim2.new(0, 0, 1, -thick),     UDim2.fromOffset(len, thick) },
+		{ UDim2.new(0, 0, 1, -len),       UDim2.fromOffset(thick, len) },
+		{ UDim2.new(1, -len, 1, -thick),  UDim2.fromOffset(len, thick) },
+		{ UDim2.new(1, -thick, 1, -len),  UDim2.fromOffset(thick, len) },
 	}
+	for _, c in ipairs(corners) do
+		local bar = Instance.new("Frame", parent)
+		bar.Position = c[1]
+		bar.Size = c[2]
+		bar.BackgroundColor3 = col
+		bar.BorderSizePixel = 0
+		bar.ZIndex = zIdx
+	end
 end
 
--- Prediksi ancaman balasan terbaik musuh jika posisi saat ini dibiarkan / sesudah langkah kita
-function ME.predictThreat(bs, myUci)
-	if not bs or not myUci or #myUci < 4 then return nil end
-	local nb = BU.applyUci(bs, myUci)
-	if not nb then return nil end
-	local rep = ME.search(nb, 2, 3200, 0.22)
-	if not rep or not rep.best then return nil end
-	return { uci = rep.best, pretty = BU.pretty(nb, rep.best), cp = rep.cp, isMate = rep.isMate }
-end
+-- Buat kotak dengan ciri khas peran: origin | dest | reason | check | gap
+local function addDistinctBox(list, alg, role, badgeCol, ownerCol, isMe, zIdx, miniSym)
+	local g = sqGeo(alg); if not g then return end
+	local pad = (role == "dest" or role == "check") and 1 or ((role == "origin") and 3 or 2)
 
-function ME.scanTrap(bs, uci)
-	if not bs or not uci or #uci < 4 then return nil end
-	local nb, meta = BU.applyUci(bs, uci)
-	if not nb or not meta then return nil end
-	local opp = BU.genLegal(nb, false)
-	local baits = {}
-	for _, om in ipairs(opp) do
-		if om.captured ~= 0 and (om.toSq == meta.toSq or PIECE_VAL[math.abs(om.captured)] >= 1) then
-			baits[#baits + 1] = om
+	local f = Instance.new("Frame")
+	f.Size = UDim2.fromOffset(g.w - pad * 2, g.h - pad * 2)
+	f.Position = UDim2.fromOffset(g.sx + pad, g.sy + pad)
+	f.BackgroundColor3 = badgeCol
+	f.BorderSizePixel = 0
+	f.ZIndex = zIdx
+	f.Parent = Overlay.gui
+
+	if role == "origin" then
+		-- 1. YANG MAU DIGERAKKAN: hampir bening + siku penjepit tebal dengan bayangan gelap
+		f.BackgroundTransparency = 0.91
+		local bLen = math.clamp(math.floor(g.minDim * 0.27), 10, 18)
+		addCornerBrackets(f, Color3.fromRGB(16, 14, 18), 4.6, bLen + 1, zIdx + 1)
+		addCornerBrackets(f, ownerCol, 2.6, bLen, zIdx + 2)
+		addCornerBrackets(f, badgeCol, 1.3, math.max(6, bLen - 4), zIdx + 3)
+
+	elseif role == "dest" then
+		-- 2. TUJUAN GERAK: transparan sedang + bingkai ganda
+		f.BackgroundTransparency = 0.72
+		Instance.new("UICorner", f).CornerRadius = UDim.new(0, 5)
+		local outer = Instance.new("UIStroke", f)
+		outer.Color = ownerCol; outer.Thickness = 2.8; outer.Transparency = 0.06
+		local inner = Instance.new("Frame", f)
+		inner.Size = UDim2.new(1, -6, 1, -6); inner.Position = UDim2.fromOffset(3, 3)
+		inner.BackgroundTransparency = 1; inner.BorderSizePixel = 0; inner.ZIndex = zIdx + 1
+		Instance.new("UICorner", inner).CornerRadius = UDim.new(0, 4)
+		local ist = Instance.new("UIStroke", inner)
+		ist.Color = badgeCol; ist.Thickness = 1.6; ist.Transparency = 0.14
+
+	elseif role == "check" then
+		-- 3. SKAK KHUSUS: merah transparan + crosshair tegas di 4 sisi tengah
+		f.BackgroundTransparency = 0.74
+		Instance.new("UICorner", f).CornerRadius = UDim.new(1, 0)
+		local st = Instance.new("UIStroke", f)
+		st.Color = Color3.fromRGB(255, 64, 64); st.Thickness = 3.0; st.Transparency = 0.05
+		local ticks = {
+			{ UDim2.new(0.5, -1, 0, -2),   UDim2.fromOffset(2, 9) },
+			{ UDim2.new(0.5, -1, 1, -7),   UDim2.fromOffset(2, 9) },
+			{ UDim2.new(0, -2, 0.5, -1),   UDim2.fromOffset(9, 2) },
+			{ UDim2.new(1, -7, 0.5, -1),   UDim2.fromOffset(9, 2) },
+		}
+		for _, t in ipairs(ticks) do
+			local tk = Instance.new("Frame", f)
+			tk.Position = t[1]; tk.Size = t[2]
+			tk.BackgroundColor3 = Color3.fromRGB(255, 224, 224)
+			tk.BorderSizePixel = 0; tk.ZIndex = zIdx + 2
+		end
+
+	elseif role == "gap" then
+		-- 4. CELAH KOSONG FATAL: bingkai halus + tanda silang kecil '×' di tengah
+		f.BackgroundTransparency = 0.87
+		Instance.new("UICorner", f).CornerRadius = UDim.new(0, 4)
+		local st = Instance.new("UIStroke", f)
+		st.Color = badgeCol; st.Thickness = 1.4; st.Transparency = 0.32
+		local xLbl = Instance.new("TextLabel", f)
+		xLbl.Size = UDim2.fromScale(1, 1); xLbl.BackgroundTransparency = 1
+		xLbl.Text = "×"; xLbl.Font = Enum.Font.GothamBlack; xLbl.TextSize = math.clamp(math.floor(g.minDim * 0.28), 11, 18)
+		xLbl.TextColor3 = badgeCol; xLbl.TextTransparency = 0.25; xLbl.ZIndex = zIdx + 1
+
+	else
+		-- 5. ALASAN / TARGET: strip pemilik + berlian + simbol mini
+		f.BackgroundTransparency = 0.80
+		Instance.new("UICorner", f).CornerRadius = UDim.new(0, 3)
+		local st = Instance.new("UIStroke", f)
+		st.Color = badgeCol; st.Thickness = 1.6; st.Transparency = 0.22
+
+		local strip = Instance.new("Frame", f)
+		strip.Size = UDim2.new(1, 0, 0, 3)
+		strip.Position = isMe and UDim2.fromOffset(0, 0) or UDim2.new(0, 0, 1, -3)
+		strip.BackgroundColor3 = ownerCol; strip.BackgroundTransparency = 0.14
+		strip.BorderSizePixel = 0; strip.ZIndex = zIdx + 2
+
+		local dia = Instance.new("Frame", f)
+		dia.Size = UDim2.fromOffset(9, 9)
+		dia.Position = isMe and UDim2.fromOffset(4, 5) or UDim2.new(0, 4, 1, -14)
+		dia.BackgroundColor3 = badgeCol; dia.BorderSizePixel = 0
+		dia.Rotation = 45; dia.ZIndex = zIdx + 3
+		local dst = Instance.new("UIStroke", dia); dst.Color = ownerCol; dst.Thickness = 1.2
+
+		if miniSym and miniSym ~= "" then
+			local lbl = Instance.new("TextLabel", f)
+			lbl.Size = UDim2.fromOffset(26, 12)
+			lbl.Position = isMe and UDim2.fromOffset(16, 4) or UDim2.new(0, 16, 1, -16)
+			lbl.BackgroundTransparency = 1; lbl.Font = Enum.Font.GothamBlack; lbl.TextSize = 9
+			lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.TextColor3 = ownerCol
+			lbl.TextStrokeColor3 = Color3.new(0, 0, 0); lbl.TextStrokeTransparency = 0.35
+			lbl.Text = miniSym; lbl.ZIndex = zIdx + 3
 		end
 	end
-	if #baits == 0 then return nil end
-	ord(baits, nil, 0)
-	local best
-	for i = 1, math.min(#baits, 4) do
-		local bm = baits[i]
-		local ab2 = BU.applyUci(nb, bm.uci)
-		local rep = ab2 and ME.search(ab2, 2, 3200, 0.22)
-		if rep then
-			local adv = rep.cp * meta.side
-			if adv >= 2.2 or rep.isMate then
-				local sc = rep.isMate and 98 or math.clamp(math.floor(45 + adv * 11), 50, 96)
-				if not best or sc > best.score then
-					best = {
-						score = sc, baitMove = bm.uci, punishMove = rep.best, adv = adv, isMate = rep.isMate,
-						squares = { uci:sub(1,2), uci:sub(3,4), bm.uci:sub(1,2), bm.uci:sub(3,4), rep.best:sub(3,4) },
-						note = rep.isMate
-							and ("TRAP SKAKMAT: " .. bm.uci .. " -> " .. rep.best)
-							or string.format("Umpan %s -> %s (%+.1f)", bm.uci, rep.best, adv),
-					}
+
+	list[#list + 1] = { inst = f, alg = alg, pad = pad }
+	return list[#list]
+end
+
+local function reasonCode(badge)
+	if not badge then return "!" end
+	local sym = M.getBadgeSymbol(badge) or badge.alt or "!"
+	if #sym > 3 then sym = badge.alt or sym:sub(1, 2) end
+	return sym
+end
+
+function Overlay.showSquareHighlights(squares, badge, slotTag)
+	if not CFG.SHOW_SQUARE_HIGHLIGHTS or not badge or not squares then return end
+	for i = #Overlay.highlights, 1, -1 do
+		if Overlay.highlights[i].tag == slotTag then
+			pcall(Overlay.highlights[i].inst.Destroy, Overlay.highlights[i].inst)
+			table.remove(Overlay.highlights, i)
+		end
+	end
+	local isMe = (slotTag == "me")
+	local ownerCol = isMe and Color3.fromRGB(255, 255, 248) or Color3.fromRGB(24, 22, 30)
+	local rCode = reasonCode(badge)
+	local seen = {}
+	for idx, alg in ipairs(squares) do
+		if alg and not seen[alg] then
+			seen[alg] = true
+			local role = (idx == 1) and "origin" or ((idx == 2) and "dest" or "reason")
+			local zIdx = (role == "dest") and (isMe and 11 or 10) or (isMe and 10 or 9)
+			local entry = addDistinctBox(Overlay.highlights, alg, role, badge.color, ownerCol, isMe, zIdx, rCode)
+			if entry then entry.tag = slotTag end
+		end
+	end
+end
+
+function Overlay.updateFatalGaps(gaps)
+	clearList(Overlay.gaps)
+	if not CFG.SHOW_FATAL_GAPS or not gaps then return end
+	for i = 1, math.min(#gaps, 4) do
+		local gp = gaps[i]
+		local col = (gp.tag == "danger") and Color3.fromRGB(255, 86, 86) or Color3.fromRGB(56, 212, 218)
+		addDistinctBox(Overlay.gaps, gp.alg, "gap", col, col, gp.tag == "attack", 7, "")
+	end
+end
+
+function Overlay.placeBadge(slotKey, uci, badge, isWhite)
+	if not CFG.SHOW_BADGES or not uci or #uci < 4 or not badge then return end
+	local alg = uci:sub(3, 4)
+	local x, y, d = badgeRect(alg); if not x then return end
+	local st = Overlay.badges[slotKey]
+	if not st or not st.circle or not st.circle.Parent then
+		local c = Instance.new("Frame")
+		c.BorderSizePixel = 0; c.ZIndex = 25; c.Parent = Overlay.gui
+		Instance.new("UICorner", c).CornerRadius = UDim.new(1, 0)
+		local ring = Instance.new("UIStroke", c); ring.Thickness = 1.8
+		local lbl = Instance.new("TextLabel", c)
+		lbl.Size = UDim2.fromScale(1, 1); lbl.Position = UDim2.fromOffset(0, -1)
+		lbl.BackgroundTransparency = 1; lbl.Font = Enum.Font.GothamBlack; lbl.ZIndex = 26
+		st = { circle = c, ring = ring, label = lbl }
+		Overlay.badges[slotKey] = st
+	end
+	st.alg, st.badge = alg, badge
+	local sym = M.getBadgeSymbol(badge)
+	st.circle.Position = UDim2.fromOffset(x, y)
+	st.circle.Size = UDim2.fromOffset(d, d)
+	st.circle.BackgroundColor3 = badge.color
+	st.ring.Color = (isWhite == true) and Color3.fromRGB(255, 255, 245) or Color3.fromRGB(28, 26, 32)
+	st.label.Text = sym
+	st.label.TextColor3 = badge.darkText and Color3.fromRGB(24, 22, 18) or Color3.new(1, 1, 1)
+	st.label.TextSize = symSize(d, sym)
+end
+
+function Overlay.updateRings(bs, scan)
+	clearList(Overlay.rings)
+	if not bs then return end
+	if CFG.SHOW_CHECK_RING then
+		if BU.inCheck(bs, 1) and bs.wKing then
+			addDistinctBox(Overlay.rings, BU.sqToAlg(bs.wKing), "check", Color3.fromRGB(255, 42, 42), Color3.fromRGB(255, 230, 230), true, 13, "+")
+		end
+		if BU.inCheck(bs, -1) and bs.bKing then
+			addDistinctBox(Overlay.rings, BU.sqToAlg(bs.bKing), "check", Color3.fromRGB(255, 42, 42), Color3.fromRGB(255, 230, 230), true, 13, "+")
+		end
+	end
+	if CFG.SHOW_HANGING_RING and scan then
+		local function mark(arr)
+			for i = 1, math.min(#arr, 2) do
+				local col = arr[i].undef and Color3.fromRGB(255, 168, 48) or Color3.fromRGB(245, 212, 82)
+				addDistinctBox(Overlay.rings, arr[i].alg, "reason", col, Color3.fromRGB(255, 248, 220), false, 12, arr[i].undef and "!" or "?")
+			end
+		end
+		mark(scan.hangW); mark(scan.hangB)
+	end
+end
+
+function Overlay.syncPositions()
+	for _, st in pairs(Overlay.badges) do
+		if st.circle and st.circle.Parent and st.alg then
+			local x, y, d = badgeRect(st.alg)
+			if x then
+				st.circle.Position = UDim2.fromOffset(x, y)
+				st.circle.Size = UDim2.fromOffset(d, d)
+				st.label.TextSize = symSize(d, M.getBadgeSymbol(st.badge))
+			end
+		end
+	end
+	local function syncBoxes(list)
+		for _, item in ipairs(list) do
+			if item.inst and item.inst.Parent then
+				local g = sqGeo(item.alg)
+				if g then
+					item.inst.Position = UDim2.fromOffset(g.sx + item.pad, g.sy + item.pad)
+					item.inst.Size = UDim2.fromOffset(g.w - item.pad * 2, g.h - item.pad * 2)
 				end
 			end
 		end
 	end
-	return best
+	syncBoxes(Overlay.highlights); syncBoxes(Overlay.rings); syncBoxes(Overlay.gaps)
 end
 
-M.Book = {
-	["rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -"] = { eco="A00", name="Posisi Awal", best="e2e4", eval="+0.3", cp=0.3, risk="Aman" },
-	["rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3"] = { eco="B00", name="King's Pawn", best="e7e5", eval="+0.3", cp=0.3, risk="Aman" },
-	["rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq -"] = { eco="C40", name="King's Knight", best="b8c6", eval="+0.3", cp=0.3, risk="Aman" },
-	["r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq -"] = { eco="C50", name="Italian Game", best="f8c5", eval="+0.3", cp=0.3, risk="Aman" },
-	["r1bqkb1r/pppp1ppp/2n2n2/4p1N1/2B1P3/8/PPPP1PPP/RNBQK2R b KQkq -"] = { eco="C57", name="Fried Liver Setup", best="d7d5", eval="+0.7", cp=0.7, risk="Jebakan" },
-	["r1bqkbnr/pppp1ppp/8/4p3/2BnP3/5N2/PPPP1PPP/RNBQK2R w KQkq -"] = { eco="C50", name="Blackburne Shilling", best="f3e5", eval="+0.9", cp=0.9, risk="Jebakan" },
-	["r1bqkb1r/pppp1ppp/2n2n2/4N3/4P3/8/PPPP1PPP/RNBQKB1R w KQkq -"] = { eco="C42", name="Stafford Gambit", best="e5c6", eval="+1.8", cp=1.8, risk="Jebakan" },
-	["rnbqkbnr/pppp1ppp/8/4p2Q/4P3/8/PPPP1PPP/RNB1KBNR b KQkq -"] = { eco="C20", name="Scholar's Attempt", best="b8c6", eval="-0.4", cp=-0.4, risk="Jebakan" },
-	["rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq c6"] = { eco="B20", name="Sicilian Defense", best="g1f3", eval="+0.3", cp=0.3, risk="Tajam" },
-	["rnbqkbnr/pppp1ppp/4p3/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq -"] = { eco="C00", name="French Defense", best="d2d4", eval="+0.3", cp=0.3, risk="Aman" },
-	["rnbqkbnr/pp1ppppp/2p5/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq -"] = { eco="B10", name="Caro-Kann Defense", best="d2d4", eval="+0.3", cp=0.3, risk="Aman" },
-	["rnbqkbnr/pppp1ppp/8/4p3/3P4/8/PPP1PPPP/RNBQKBNR w KQkq e6"] = { eco="A40", name="Englund Gambit", best="d4e5", eval="+1.9", cp=1.9, risk="Jebakan" },
-	["rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq c3"] = { eco="D06", name="Queen's Gambit", best="e7e6", eval="+0.3", cp=0.3, risk="Aman" },
-	["rnbqkbnr/ppp1pppp/8/3p4/3P1B2/8/PPP1PPPP/RN1QKBNR b KQkq -"] = { eco="D02", name="London System", best="g8f6", eval="+0.2", cp=0.2, risk="Aman" },
-	["rnbqkbnr/ppp1pppp/8/3p4/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq e3"] = { eco="A06", name="ICBM Trap Setup", best="d5e4", eval="-0.6", cp=-0.6, risk="Jebakan" },
-}
-function M.lookupBook(fen) return fen and M.Book[BU.normFen(fen)] or nil end
+function Overlay.clearAll()
+	clearList(Overlay.highlights); clearList(Overlay.rings); clearList(Overlay.gaps)
+	for _, st in pairs(Overlay.badges) do if st.circle then pcall(st.circle.Destroy, st.circle) end end
+	Overlay.badges = {}
+end
 
-M.Analytics = {
-	toWin = function(cp, isMate, side)
-		if isMate then return (cp>0) and 100 or ((cp<0) and 0 or (side==1 and 100 or 0)) end
-		local c = math.clamp((cp or 0)*100, -1600, 1600)
-		return math.clamp(50 + 50*(2/(1+math.exp(-0.00368208*c))-1), 0, 100)
-	end,
-	acc = function(loss)
-		loss = math.max(0, loss or 0)
-		if loss<=0.4 then return 100 end
-		return math.clamp(103.1668*math.exp(-0.04354*loss)-3.1669, 0, 100)
-	end,
-	elo = function(avgAcc, acpl)
-		local byA = 400 + (math.clamp(avgAcc or 80, 10, 100)^2.02)*0.245
-		local byC = 2900 - math.max(0, acpl or 35)*19.5
-		return math.clamp(math.floor((byA*0.58+byC*0.42)/10)*10, 250, 3200)
-	end,
+-- ============================================================================
+-- UI v19 SOVEREIGN (+ LIVE VERTICAL EVAL BAR + THREAT & GAP RADAR)
+-- ============================================================================
+local uiGui = Instance.new("ScreenGui")
+uiGui.Name = "RoChessV19UI"
+uiGui.ResetOnSpawn = false
+uiGui.IgnoreGuiInset = true
+uiGui.DisplayOrder = 20
+uiGui.Parent = M.PlayerGui
+
+local main = Instance.new("Frame", uiGui)
+main.Size = UDim2.fromOffset(318, 258)
+main.Position = UDim2.new(0.014, 0, 0.24, 0)
+main.BackgroundColor3 = CFG.THEME.BG
+main.BorderSizePixel = 0
+Instance.new("UICorner", main).CornerRadius = UDim.new(0, 9)
+local mst = Instance.new("UIStroke", main); mst.Color = CFG.THEME.BORDER; mst.Thickness = 1.2
+
+-- Eval Bar Vertikal di tepi kiri panel
+local evalTrack = Instance.new("Frame", main)
+evalTrack.Size = UDim2.new(0, 8, 1, -38)
+evalTrack.Position = UDim2.fromOffset(5, 33)
+evalTrack.BackgroundColor3 = Color3.fromRGB(46, 44, 42)
+evalTrack.BorderSizePixel = 0
+Instance.new("UICorner", evalTrack).CornerRadius = UDim.new(0, 4)
+
+local evalFill = Instance.new("Frame", evalTrack)
+evalFill.Size = UDim2.new(1, 0, 0.5, 0)
+evalFill.Position = UDim2.new(0, 0, 0.5, 0)
+evalFill.BackgroundColor3 = Color3.fromRGB(242, 242, 238)
+evalFill.BorderSizePixel = 0
+Instance.new("UICorner", evalFill).CornerRadius = UDim.new(0, 4)
+
+local function setEvalBar(cp, isMate)
+	local ratio = isMate and ((cp >= 0) and 0.96 or 0.04) or math.clamp(0.5 + (cp or 0) * 0.055, 0.05, 0.95)
+	evalFill.Size = UDim2.new(1, 0, ratio, 0)
+	evalFill.Position = UDim2.new(0, 0, 1 - ratio, 0)
+end
+
+local hdr = Instance.new("Frame", main)
+hdr.Size = UDim2.new(1, 0, 0, 28); hdr.BackgroundColor3 = CFG.THEME.HEADER; hdr.BorderSizePixel = 0
+Instance.new("UICorner", hdr).CornerRadius = UDim.new(0, 9)
+
+local function mkLbl(parent, sz, pos, txt, col, bold, ts, align)
+	local l = Instance.new("TextLabel", parent)
+	l.Size = sz; l.Position = pos; l.BackgroundTransparency = 1
+	l.Text = txt; l.TextColor3 = col or CFG.THEME.TEXT
+	l.Font = bold and Enum.Font.GothamBold or Enum.Font.GothamMedium
+	l.TextSize = ts or 10; l.TextXAlignment = align or Enum.TextXAlignment.Left
+	l.TextTruncate = Enum.TextTruncate.AtEnd
+	return l
+end
+local function mkBtn(parent, sz, pos, txt, bg, tc)
+	local b = Instance.new("TextButton", parent)
+	b.Size = sz; b.Position = pos; b.BackgroundColor3 = bg; b.Text = txt
+	b.TextColor3 = tc or Color3.new(1, 1, 1); b.Font = Enum.Font.GothamBold
+	b.TextSize = 9; b.BorderSizePixel = 0
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
+	return b
+end
+
+local lblTitle = mkLbl(hdr, UDim2.new(1, -58, 1, 0), UDim2.fromOffset(10, 0), "SOVEREIGN v19 • STANDBY", CFG.THEME.ACCENT, true, 10)
+local btnClose = mkBtn(hdr, UDim2.fromOffset(22, 20), UDim2.new(1, -26, 0.5, -10), "×", Color3.fromRGB(178, 56, 56))
+local btnMin   = mkBtn(hdr, UDim2.fromOffset(22, 20), UDim2.new(1, -51, 0.5, -10), "_", CFG.THEME.CARD, CFG.THEME.TEXT)
+
+local body = Instance.new("Frame", main)
+body.Size = UDim2.new(1, -16, 1, -28); body.Position = UDim2.fromOffset(16, 28); body.BackgroundTransparency = 1
+
+local lblStatus = mkLbl(body, UDim2.new(1, -12, 0, 16), UDim2.fromOffset(6, 4), "Menunggu pertandingan...", CFG.THEME.MUTED, false, 9)
+local lblBest   = mkLbl(body, UDim2.new(1, -12, 0, 24), UDim2.fromOffset(6, 20), "Kamu: -", CFG.THEME.ACCENT, true, 13)
+local lblBestD  = mkLbl(body, UDim2.new(1, -12, 0, 16), UDim2.fromOffset(6, 44), "Alasan: -", CFG.THEME.TEXT, false, 9)
+local lblThreat = mkLbl(body, UDim2.new(1, -12, 0, 16), UDim2.fromOffset(6, 62), "Prediksi Lawan: -", Color3.fromRGB(255, 138, 138), true, 9)
+local lblOpp    = mkLbl(body, UDim2.new(1, -12, 0, 20), UDim2.fromOffset(6, 82), "Lawan: -", CFG.THEME.AMBER, true, 11)
+local lblGaps   = mkLbl(body, UDim2.new(1, -12, 0, 16), UDim2.fromOffset(6, 102), "Celah Fatal: Aman", Color3.fromRGB(86, 218, 224), false, 9)
+local lblEval   = mkLbl(body, UDim2.new(1, -12, 0, 18), UDim2.fromOffset(6, 122), "Eval: 0.0 • Mat: = • D" .. CFG.STOCKFISH_DEPTH, CFG.THEME.TEAL, true, 10)
+local lblAcc    = mkLbl(body, UDim2.new(1, -12, 0, 16), UDim2.fromOffset(6, 140), "Akurasi: Kamu 100% | Lawan 100%", CFG.THEME.MUTED, false, 9)
+
+local bHint = mkBtn(body, UDim2.fromOffset(54, 24), UDim2.fromOffset(6, 162),  "Hint: ON", CFG.THEME.ACCENT, CFG.THEME.ACCENT_DARK)
+local bBdg  = mkBtn(body, UDim2.fromOffset(58, 24), UDim2.fromOffset(64, 162), "Badge", CFG.THEME.TEAL)
+local bSq   = mkBtn(body, UDim2.fromOffset(54, 24), UDim2.fromOffset(126, 162),"Kotak", CFG.THEME.PURPLE)
+local bGap  = mkBtn(body, UDim2.fromOffset(54, 24), UDim2.fromOffset(184, 162),"Celah", Color3.fromRGB(48, 168, 178))
+local bSym  = mkBtn(body, UDim2.fromOffset(28, 24), UDim2.fromOffset(242, 162),"UNI", CFG.THEME.CARD_ALT, CFG.THEME.TEXT)
+local bScan = mkBtn(body, UDim2.fromOffset(22, 24), UDim2.fromOffset(274, 162),"↻", CFG.THEME.SPECTATE)
+
+local bDm   = mkBtn(body, UDim2.fromOffset(28, 20), UDim2.fromOffset(6, 192),  "D-", CFG.THEME.CARD_ALT, CFG.THEME.TEXT)
+local bDp   = mkBtn(body, UDim2.fromOffset(28, 20), UDim2.fromOffset(38, 192), "D+", CFG.THEME.CARD_ALT, CFG.THEME.TEXT)
+mkLbl(body, UDim2.new(1, -78, 0, 20), UDim2.fromOffset(72, 192), "RightShift: UI • End: Unload", CFG.THEME.MUTED, false, 8)
+mkLbl(body, UDim2.new(1, -12, 0, 14), UDim2.fromOffset(6, 214), "⌜⌝ Asal • Ganda Tujuan • ⊕ Skak • × Celah", CFG.THEME.MUTED, false, 8)
+
+-- Drag window
+local conns, alive = {}, true
+local dragging, dragStart, startPos
+conns[#conns + 1] = hdr.InputBegan:Connect(function(inp)
+	if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+		dragging, dragStart, startPos = true, inp.Position, main.Position
+		local cc; cc = inp.Changed:Connect(function()
+			if inp.UserInputState == Enum.UserInputState.End then dragging = false; if cc then cc:Disconnect() end end
+		end)
+	end
+end)
+conns[#conns + 1] = S.UserInputService.InputChanged:Connect(function(inp)
+	if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+		local d = inp.Position - dragStart
+		main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+	end
+end)
+
+local St = {
+	sess = nil, fen = nil, locked = nil, prevBs = nil, prevCp = nil, prevMate = false,
+	prevSug = nil, lastPly = -1, myPlyMarked = -1, myBadge = nil, myUci = nil,
+	mateSfx = false, overSfx = false, cache = {}, acc1 = {}, acc2 = {}, gen = 0, mini = false,
 }
+local function reset()
+	St.fen, St.locked, St.prevBs, St.prevCp, St.prevMate = nil, nil, nil, nil, false
+	St.prevSug, St.lastPly, St.myPlyMarked, St.myBadge, St.myUci = nil, -1, -1, nil, nil
+	St.mateSfx, St.overSfx = false, false
+	table.clear(St.acc1); table.clear(St.acc2)
+	if M.MiniEngine.clearTables then M.MiniEngine.clearTables() end
+end
+local function avg(t) if #t == 0 then return 100 end; local s = 0; for i = 1, #t do s += t[i] end; return s / #t end
+
+local function unload()
+	if not alive then return end
+	alive = false; St.gen += 1
+	Overlay.clearAll(); pcall(Overlay.gui.Destroy, Overlay.gui)
+	pcall(sfxMate.Destroy, sfxMate); pcall(sfxOver.Destroy, sfxOver)
+	for _, c in ipairs(conns) do if c.Connected then c:Disconnect() end end
+	pcall(uiGui.Destroy, uiGui)
+	env.__RoChessAssistantCleanup = nil
+end
+env.__RoChessAssistantCleanup = unload
+
+conns[#conns + 1] = btnClose.Activated:Connect(unload)
+conns[#conns + 1] = btnMin.Activated:Connect(function()
+	St.mini = not St.mini; body.Visible = not St.mini; evalTrack.Visible = not St.mini
+	main.Size = St.mini and UDim2.fromOffset(318, 28) or UDim2.fromOffset(318, 258)
+end)
+conns[#conns + 1] = bHint.Activated:Connect(function()
+	CFG.HINTS_ENABLED = not CFG.HINTS_ENABLED
+	bHint.Text = "Hint: " .. (CFG.HINTS_ENABLED and "ON" or "OFF")
+	bHint.BackgroundColor3 = CFG.HINTS_ENABLED and CFG.THEME.ACCENT or Color3.fromRGB(85, 52, 50)
+	if not CFG.HINTS_ENABLED then Overlay.clearAll() end
+	M.saveSettings()
+end)
+conns[#conns + 1] = bBdg.Activated:Connect(function()
+	CFG.SHOW_BADGES = not CFG.SHOW_BADGES
+	bBdg.BackgroundColor3 = CFG.SHOW_BADGES and CFG.THEME.TEAL or CFG.THEME.CARD_ALT
+	if not CFG.SHOW_BADGES then
+		for _, st in pairs(Overlay.badges) do if st.circle then st.circle:Destroy() end end
+		Overlay.badges = {}
+	end
+	M.saveSettings()
+end)
+conns[#conns + 1] = bSq.Activated:Connect(function()
+	CFG.SHOW_SQUARE_HIGHLIGHTS = not CFG.SHOW_SQUARE_HIGHLIGHTS
+	bSq.BackgroundColor3 = CFG.SHOW_SQUARE_HIGHLIGHTS and CFG.THEME.PURPLE or CFG.THEME.CARD_ALT
+	if not CFG.SHOW_SQUARE_HIGHLIGHTS then clearList(Overlay.highlights) end
+	M.saveSettings()
+end)
+conns[#conns + 1] = bGap.Activated:Connect(function()
+	CFG.SHOW_FATAL_GAPS = not CFG.SHOW_FATAL_GAPS
+	bGap.BackgroundColor3 = CFG.SHOW_FATAL_GAPS and Color3.fromRGB(48, 168, 178) or CFG.THEME.CARD_ALT
+	if not CFG.SHOW_FATAL_GAPS then clearList(Overlay.gaps) end
+end)
+conns[#conns + 1] = bSym.Activated:Connect(function()
+	CFG.SYMBOL_MODE = (CFG.SYMBOL_MODE == "UNICODE") and "CLASSIC" or "UNICODE"
+	bSym.Text = (CFG.SYMBOL_MODE == "UNICODE") and "UNI" or "ASC"
+	Overlay.syncPositions(); M.saveSettings()
+end)
+conns[#conns + 1] = bScan.Activated:Connect(function()
+	if St.fen then St.cache[St.fen] = nil end; St.fen, St.locked = nil, nil
+end)
+conns[#conns + 1] = bDm.Activated:Connect(function() CFG.STOCKFISH_DEPTH = math.max(5, CFG.STOCKFISH_DEPTH - 1); St.fen, St.locked = nil, nil; M.saveSettings() end)
+conns[#conns + 1] = bDp.Activated:Connect(function() CFG.STOCKFISH_DEPTH = math.min(15, CFG.STOCKFISH_DEPTH + 1); St.fen, St.locked = nil, nil; M.saveSettings() end)
+conns[#conns + 1] = S.UserInputService.InputBegan:Connect(function(inp, gp)
+	if not alive or gp then return end
+	if inp.KeyCode == CFG.UNLOAD_KEY then unload()
+	elseif inp.KeyCode == CFG.TOGGLE_UI_KEY then uiGui.Enabled = not uiGui.Enabled; Overlay.gui.Enabled = uiGui.Enabled end
+end)
+
+local cam = workspace.CurrentCamera
+local lastVP = cam and cam.ViewportSize or Vector2.new(1280, 720)
+conns[#conns + 1] = S.RunService.RenderStepped:Connect(function()
+	if not alive then return end
+	if cam and cam.ViewportSize ~= lastVP then
+		lastVP = cam.ViewportSize
+		local sz, pos = main.AbsoluteSize, main.AbsolutePosition
+		main.Position = UDim2.fromOffset(math.clamp(pos.X, 0, math.max(0, lastVP.X - sz.X)), math.clamp(pos.Y, 0, math.max(0, lastVP.Y - sz.Y)))
+	end
+	Overlay.syncPositions()
+end)
+
+task.spawn(function()
+	while alive do
+		pcall(function()
+			local sess = App.session
+			if sess ~= St.sess then St.sess = sess; reset(); Overlay.clearAll() end
+
+			if sess and sess.over then
+				if not St.overSfx then
+					St.overSfx = true
+					local ef = Ad.getFen(sess); local ebs = ef and BU.parseFen(ef)
+					if ebs and BU.isCheckmate(ebs) and not St.mateSfx then St.mateSfx = true; playSfx("mate") end
+					playSfx("over")
+					Overlay.clearAll()
+				end
+				lblTitle.Text = "SOVEREIGN v19 • GAME OVER"
+				lblTitle.TextColor3 = CFG.THEME.AMBER
+				return
+			end
+
+			if not sess or not sess.engine then
+				Overlay.clearAll()
+				lblTitle.Text = "SOVEREIGN v19 • STANDBY"
+				lblTitle.TextColor3 = CFG.THEME.MUTED
+				return
+			end
+
+			local fen = Ad.getFen(sess); if not fen then return end
+			local bs = BU.parseFen(fen); if not bs then return end
+			if not St.mateSfx and BU.isCheckmate(bs) then St.mateSfx = true; playSfx("mate") end
+
+			local spec = Ad.isSpectating(sess)
+			local ucis = (type(sess.ucis) == "table") and sess.ucis or {}
+			local ply = #ucis
+			local mySide = (sess.myColor == Engine.BLACK) and -1 or 1
+			local scan = M.scanBoard(bs)
+			local gaps = M.scanFatalGaps and M.scanFatalGaps(bs, mySide) or {}
+			Overlay.updateRings(bs, scan)
+			Overlay.updateFatalGaps(gaps)
+
+			if #gaps > 0 then
+				local list = {}
+				for i = 1, math.min(#gaps, 3) do
+					list[#list + 1] = gaps[i].alg .. (gaps[i].tag == "danger" and "(!)" or "(✦)")
+				end
+				lblGaps.Text = "Celah Fatal: " .. table.concat(list, "  ")
+			else
+				lblGaps.Text = "Celah Fatal: Aman"
+			end
+
+			setEvalBar(St.prevCp or 0, St.prevMate)
+			lblEval.Text = string.format("Eval: %s • Mat: %+d • %s • D%d", St.prevCp and string.format("%+.1f", St.prevCp) or "0.0", scan.diff, scan.phase, CFG.STOCKFISH_DEPTH)
+
+			if spec then
+				lblTitle.Text = "SOVEREIGN v19 • SPECTATOR"
+				lblTitle.TextColor3 = CFG.THEME.SPECTATE
+				if fen == St.fen then return end
+				local pBs, pSug, pMate = St.prevBs, St.prevSug, St.prevMate
+				St.fen = fen; St.gen += 1; local g = St.gen
+				local res = St.cache[fen] or M.analyzePosition(fen, CFG.STOCKFISH_DEPTH, bs)
+				if not alive or g ~= St.gen or not res then return end
+				St.cache[fen] = res
+				if St.prevCp ~= nil and ply > St.lastPly and ply > 0 then
+					local lm, wM = ucis[ply], (ply % 2 == 1)
+					local badge, acc, _, motifs = M.classifyPlayed(pBs, lm, St.prevCp, res.cp, pMate, res.isMate, pSug, wM and 1 or -1)
+					Overlay.placeBadge(wM and "slot1" or "slot2", lm, badge, wM)
+					Overlay.showSquareHighlights(motifs.squares, badge, wM and "me" or "opp")
+					local pretty = pBs and BU.pretty(pBs, lm) or lm
+					if wM then
+						St.acc1[#St.acc1 + 1] = acc; lblBest.Text = "Putih: " .. pretty .. " [" .. badge.label .. "]"; lblBest.TextColor3 = badge.color; lblBestD.Text = badge.desc
+					else
+						St.acc2[#St.acc2 + 1] = acc; lblOpp.Text = "Hitam: " .. pretty .. " [" .. badge.label .. "]"
+					end
+					lblAcc.Text = string.format("Akurasi: P %.0f%% | H %.0f%%", avg(St.acc1), avg(St.acc2))
+					St.lastPly = ply
+				end
+				St.prevCp, St.prevMate, St.prevSug, St.prevBs = res.cp, res.isMate, res.best, bs
+				lblStatus.Text = "Spectator • " .. (res.source or "API")
+				return
+			end
+
+			lblTitle.Text = "SOVEREIGN v19 • PLAYING"
+			lblTitle.TextColor3 = CFG.THEME.ACCENT
+			local myW = (mySide == 1)
+
+			if not Ad.isMyTurn(sess, fen) then
+				St.fen, St.locked = nil, nil
+				if ply > St.myPlyMarked and ply > 0 and St.myBadge then
+					local mv = ucis[ply]
+					St.myPlyMarked = ply
+					Overlay.placeBadge("slot1", mv, St.myBadge, myW)
+					local mm = St.prevBs and M.analyzeMove(St.prevBs, mv, nil) or { squares = { mv:sub(1, 2), mv:sub(3, 4) } }
+					Overlay.showSquareHighlights(mm.squares, St.myBadge, "me")
+				end
+				lblStatus.Text = "Giliran lawan..."
+				return
+			end
+
+			if fen == St.locked or fen == St.fen then return end
+			local pBs, pMate = St.prevBs, St.prevMate
+			St.fen = fen; St.gen += 1; local g = St.gen
+
+			local res = St.cache[fen]
+			if not res then
+				lblStatus.Text = "Menganalisis..."
+				res = M.analyzePosition(fen, CFG.STOCKFISH_DEPTH, bs)
+				if not alive or g ~= St.gen or not res then return end
+			end
+
+			if St.prevCp ~= nil and ply > St.lastPly and ply > 0 then
+				local oppMv = ucis[ply]
+				local ob, oAcc, _, om = M.classifyPlayed(pBs, oppMv, St.prevCp, res.cp, pMate, res.isMate, nil, myW and -1 or 1)
+				St.acc2[#St.acc2 + 1] = oAcc
+				Overlay.placeBadge("slot2", oppMv, ob, not myW)
+				Overlay.showSquareHighlights(om.squares, ob, "opp")
+				lblOpp.Text = "Lawan: " .. (pBs and BU.pretty(pBs, oppMv) or oppMv) .. " [" .. ob.label .. "]"
+				lblOpp.TextColor3 = ob.color
+				St.lastPly = ply
+			end
+
+			local trapInfo = CFG.AUTO_TRAP_SCAN and M.MiniEngine.scanTrap(bs, res.best) or nil
+			local threat = M.MiniEngine.predictThreat and M.MiniEngine.predictThreat(bs, res.best) or nil
+			local badge, myM = M.classifyHint(bs, res.best, res.cp, res.isMate, res.bookEntry, trapInfo)
+
+			St.cache[fen], St.locked, St.myBadge, St.prevSug, St.prevBs = res, fen, badge, res.best, bs
+			St.prevCp, St.prevMate = res.cp, res.isMate
+
+			lblBest.Text = "Kamu: " .. BU.pretty(bs, res.best) .. " [" .. badge.label .. "]"
+			lblBest.TextColor3 = badge.color
+			lblBestD.Text = (trapInfo and trapInfo.note) or badge.desc
+			lblThreat.Text = threat and ("Prediksi Lawan: " .. threat.pretty .. (threat.isMate and " (BAHAYA MAT!)" or "")) or "Prediksi Lawan: -"
+			lblStatus.Text = (res.source or "API") .. " • D" .. (res.depth or CFG.STOCKFISH_DEPTH)
+			lblAcc.Text = string.format("Akurasi: Kamu %.0f%% | Lawan %.0f%%", avg(St.acc1), avg(St.acc2))
+
+			if CFG.HINTS_ENABLED then
+				Overlay.placeBadge("slot1", res.best, badge, myW)
+				Overlay.showSquareHighlights(myM.squares, badge, "me")
+			end
+		end)
+		task.wait(CFG.LOOP_INTERVAL)
+	end
+end)
+
+print("[RoChess v19.0 Sovereign] Aktif | TT Engine + Threat Radar + Fatal Gap Scanner")
 return M
