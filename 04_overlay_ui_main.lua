@@ -1,10 +1,8 @@
--- 04_overlay_ui_main.lua (v19.5 Sovereign: Shadow Brackets + SKAK Crosshair + Fatal Gaps + Live Eval Bar)
+-- 04_overlay_ui_main.lua (v21.0 OMEGA: Overlay + Live Eval Bar + Anti-Draw + Elo & Accuracy + Threat/Gap Radar)
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local M = assert(env.RoChessMod, "Load 01, 02 & 03 terlebih dahulu")
 local S, CFG, App, Engine = M.Services, M.CFG, M.App, M.Engine
 local BU, Ad = M.BoardUtil, M.Adapter
-
-if CFG.SHOW_FATAL_GAPS == nil then CFG.SHOW_FATAL_GAPS = true end
 
 local sfxMate = Instance.new("Sound")
 sfxMate.SoundId, sfxMate.Volume, sfxMate.Parent = CFG.SFX_CHECKMATE, CFG.SOUND_VOLUME, S.SoundService
@@ -20,7 +18,7 @@ local Overlay = { gui = nil, badges = {}, highlights = {}, rings = {}, gaps = {}
 M.Overlay = Overlay
 
 Overlay.gui = Instance.new("ScreenGui")
-Overlay.gui.Name = "RoChessV19Overlay"
+Overlay.gui.Name = "RoChessV21OmegaOverlay"
 Overlay.gui.ResetOnSpawn = false
 Overlay.gui.IgnoreGuiInset = true
 Overlay.gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
@@ -158,16 +156,10 @@ local function addDistinctBox(list, alg, role, badgeCol, ownerCol, isMe, zIdx, m
 		strip.Position = isMe and UDim2.fromOffset(0, 0) or UDim2.new(0, 0, 1, -3)
 		strip.BackgroundColor3 = ownerCol; strip.BackgroundTransparency = 0.14
 		strip.BorderSizePixel = 0; strip.ZIndex = zIdx + 2
-		local dia = Instance.new("Frame", f)
-		dia.Size = UDim2.fromOffset(9, 9)
-		dia.Position = isMe and UDim2.fromOffset(4, 5) or UDim2.new(0, 4, 1, -14)
-		dia.BackgroundColor3 = badgeCol; dia.BorderSizePixel = 0
-		dia.Rotation = 45; dia.ZIndex = zIdx + 3
-		local dst = Instance.new("UIStroke", dia); dst.Color = ownerCol; dst.Thickness = 1.2
 		if miniSym and miniSym ~= "" then
 			local lbl = Instance.new("TextLabel", f)
 			lbl.Size = UDim2.fromOffset(26, 12)
-			lbl.Position = isMe and UDim2.fromOffset(16, 4) or UDim2.new(0, 16, 1, -16)
+			lbl.Position = isMe and UDim2.fromOffset(4, 4) or UDim2.new(0, 4, 1, -16)
 			lbl.BackgroundTransparency = 1; lbl.Font = Enum.Font.GothamBlack; lbl.TextSize = 9
 			lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.TextColor3 = ownerCol
 			lbl.TextStrokeColor3 = Color3.new(0, 0, 0); lbl.TextStrokeTransparency = 0.35
@@ -299,10 +291,10 @@ function Overlay.clearAll()
 end
 
 -- ============================================================================
--- UI v19.5 SOVEREIGN (+ LIVE VERTICAL EVAL BAR + THREAT & GAP RADAR)
+-- UI v21.0 OMEGA (+ EVAL BAR + ANTI-DRAW + LIVE ELO & ACCURACY)
 -- ============================================================================
 local uiGui = Instance.new("ScreenGui")
-uiGui.Name = "RoChessV19UI"
+uiGui.Name = "RoChessV21OmegaUI"
 uiGui.ResetOnSpawn = false
 uiGui.IgnoreGuiInset = true
 uiGui.DisplayOrder = 20
@@ -310,21 +302,21 @@ uiGui.Parent = M.PlayerGui
 M.UIGui = uiGui
 
 local main = Instance.new("Frame", uiGui)
-main.Size = UDim2.fromOffset(318, 260)
-main.Position = UDim2.new(0.014, 0, 0.24, 0)
+main.Size = UDim2.fromOffset(324, 272)
+main.Position = UDim2.new(0.014, 0, 0.22, 0)
 main.BackgroundColor3 = CFG.THEME.BG
 main.BorderSizePixel = 0
-Instance.new("UICorner", main).CornerRadius = UDim.new(0, 9)
+Instance.new("UICorner", main).CornerRadius = UDim.new(0, 10)
 local mst = Instance.new("UIStroke", main); mst.Color = CFG.THEME.BORDER; mst.Thickness = 1.2
 
 local evalTrack = Instance.new("Frame", main)
 evalTrack.Size = UDim2.new(0, 8, 1, -38); evalTrack.Position = UDim2.fromOffset(5, 33)
-evalTrack.BackgroundColor3 = Color3.fromRGB(46, 44, 42); evalTrack.BorderSizePixel = 0
+evalTrack.BackgroundColor3 = Color3.fromRGB(44, 42, 40); evalTrack.BorderSizePixel = 0
 Instance.new("UICorner", evalTrack).CornerRadius = UDim.new(0, 4)
 
 local evalFill = Instance.new("Frame", evalTrack)
 evalFill.Size = UDim2.new(1, 0, 0.5, 0); evalFill.Position = UDim2.new(0, 0, 0.5, 0)
-evalFill.BackgroundColor3 = Color3.fromRGB(242, 242, 238); evalFill.BorderSizePixel = 0
+evalFill.BackgroundColor3 = Color3.fromRGB(242, 244, 238); evalFill.BorderSizePixel = 0
 Instance.new("UICorner", evalFill).CornerRadius = UDim.new(0, 4)
 
 local function setEvalBar(cp, isMate)
@@ -335,7 +327,7 @@ end
 
 local hdr = Instance.new("Frame", main)
 hdr.Size = UDim2.new(1, 0, 0, 28); hdr.BackgroundColor3 = CFG.THEME.HEADER; hdr.BorderSizePixel = 0
-Instance.new("UICorner", hdr).CornerRadius = UDim.new(0, 9)
+Instance.new("UICorner", hdr).CornerRadius = UDim.new(0, 10)
 
 local function mkLbl(parent, sz, pos, txt, col, bold, ts, align)
 	local l = Instance.new("TextLabel", parent)
@@ -355,8 +347,8 @@ local function mkBtn(parent, sz, pos, txt, bg, tc)
 	return b
 end
 
-local lblTitle  = mkLbl(hdr, UDim2.new(1, -58, 1, 0), UDim2.fromOffset(10, 0), "SOVEREIGN v19.5 • STANDBY", CFG.THEME.ACCENT, true, 10)
-local btnClose  = mkBtn(hdr, UDim2.fromOffset(22, 20), UDim2.new(1, -26, 0.5, -10), "×", Color3.fromRGB(178, 56, 56))
+local lblTitle  = mkLbl(hdr, UDim2.new(1, -58, 1, 0), UDim2.fromOffset(10, 0), "OMEGA v21.0 • STANDBY", CFG.THEME.ACCENT, true, 10)
+local btnClose  = mkBtn(hdr, UDim2.fromOffset(22, 20), UDim2.new(1, -26, 0.5, -10), "×", Color3.fromRGB(182, 56, 56))
 local btnMin    = mkBtn(hdr, UDim2.fromOffset(22, 20), UDim2.new(1, -51, 0.5, -10), "_", CFG.THEME.CARD, CFG.THEME.TEXT)
 
 local body = Instance.new("Frame", main)
@@ -367,21 +359,22 @@ local lblBest   = mkLbl(body, UDim2.new(1, -12, 0, 24), UDim2.fromOffset(6, 20),
 local lblBestD  = mkLbl(body, UDim2.new(1, -12, 0, 16), UDim2.fromOffset(6, 44),  "Alasan: -", CFG.THEME.TEXT, false, 9)
 local lblThreat = mkLbl(body, UDim2.new(1, -12, 0, 16), UDim2.fromOffset(6, 62),  "Prediksi Lawan: -", Color3.fromRGB(255, 138, 138), true, 9)
 local lblOpp    = mkLbl(body, UDim2.new(1, -12, 0, 20), UDim2.fromOffset(6, 82),  "Lawan: -", CFG.THEME.AMBER, true, 11)
-local lblGaps   = mkLbl(body, UDim2.new(1, -12, 0, 16), UDim2.fromOffset(6, 102), "Celah Fatal: Aman", Color3.fromRGB(86, 218, 224), false, 9)
-local lblEval   = mkLbl(body, UDim2.new(1, -12, 0, 18), UDim2.fromOffset(6, 122), "Eval: 0.0 • Mat: = • D" .. CFG.STOCKFISH_DEPTH, CFG.THEME.TEAL, true, 10)
-local lblAcc    = mkLbl(body, UDim2.new(1, -12, 0, 16), UDim2.fromOffset(6, 140), "Akurasi: Kamu 100% | Lawan 100%", CFG.THEME.MUTED, false, 9)
+local lblGaps   = mkLbl(body, UDim2.new(1, -12, 0, 16), UDim2.fromOffset(6, 102), "Celah Fatal: Aman", Color3.fromRGB(86, 224, 232), false, 9)
+local lblEval   = mkLbl(body, UDim2.new(1, -12, 0, 18), UDim2.fromOffset(6, 122), "Eval: 0.0 • Win: 50% • Mat: =", CFG.THEME.TEAL, true, 10)
+local lblAcc    = mkLbl(body, UDim2.new(1, -12, 0, 16), UDim2.fromOffset(6, 140), "Akurasi: 100% | Est. Elo: ~2400", CFG.THEME.MUTED, false, 9)
 
-local bHint = mkBtn(body, UDim2.fromOffset(54, 24), UDim2.fromOffset(6, 162),  "Hint: ON", CFG.THEME.ACCENT, CFG.THEME.ACCENT_DARK)
-local bBdg  = mkBtn(body, UDim2.fromOffset(58, 24), UDim2.fromOffset(64, 162), "Badge", CFG.THEME.TEAL)
-local bSq   = mkBtn(body, UDim2.fromOffset(54, 24), UDim2.fromOffset(126, 162),"Kotak", CFG.THEME.PURPLE)
-local bGap  = mkBtn(body, UDim2.fromOffset(54, 24), UDim2.fromOffset(184, 162),"Celah", Color3.fromRGB(48, 168, 178))
-local bSym  = mkBtn(body, UDim2.fromOffset(28, 24), UDim2.fromOffset(242, 162),"UNI", CFG.THEME.CARD_ALT, CFG.THEME.TEXT)
-local bScan = mkBtn(body, UDim2.fromOffset(22, 24), UDim2.fromOffset(274, 162),"↻", CFG.THEME.SPECTATE)
+local bHint = mkBtn(body, UDim2.fromOffset(56, 24), UDim2.fromOffset(6, 162),  "Hint: ON", CFG.THEME.ACCENT, CFG.THEME.ACCENT_DARK)
+local bAD   = mkBtn(body, UDim2.fromOffset(60, 24), UDim2.fromOffset(66, 162), "NoDraw", Color3.fromRGB(52, 184, 138))
+local bSq   = mkBtn(body, UDim2.fromOffset(48, 24), UDim2.fromOffset(130, 162),"Kotak", CFG.THEME.PURPLE)
+local bGap  = mkBtn(body, UDim2.fromOffset(48, 24), UDim2.fromOffset(182, 162),"Celah", Color3.fromRGB(48, 168, 178))
+local bSym  = mkBtn(body, UDim2.fromOffset(36, 24), UDim2.fromOffset(234, 162),"UNI", CFG.THEME.CARD_ALT, CFG.THEME.TEXT)
+local bScan = mkBtn(body, UDim2.fromOffset(26, 24), UDim2.fromOffset(274, 162),"↻", CFG.THEME.SPECTATE)
 
-local bDm   = mkBtn(body, UDim2.fromOffset(28, 20), UDim2.fromOffset(6, 192),  "D-", CFG.THEME.CARD_ALT, CFG.THEME.TEXT)
-local bDp   = mkBtn(body, UDim2.fromOffset(28, 20), UDim2.fromOffset(38, 192), "D+", CFG.THEME.CARD_ALT, CFG.THEME.TEXT)
-mkLbl(body, UDim2.new(1, -78, 0, 20), UDim2.fromOffset(72, 192), "RightShift: UI • End: Unload", CFG.THEME.MUTED, false, 8)
-mkLbl(body, UDim2.new(1, -12, 0, 14), UDim2.fromOffset(6, 214),  "⌜⌝ Asal • Ganda Tujuan • ⊕ Skak • × Celah", CFG.THEME.MUTED, false, 8)
+local bDm   = mkBtn(body, UDim2.fromOffset(28, 20), UDim2.fromOffset(6, 194),  "D-", CFG.THEME.CARD_ALT, CFG.THEME.TEXT)
+local bDp   = mkBtn(body, UDim2.fromOffset(28, 20), UDim2.fromOffset(38, 194), "D+", CFG.THEME.CARD_ALT, CFG.THEME.TEXT)
+local bBdg  = mkBtn(body, UDim2.fromOffset(52, 20), UDim2.fromOffset(70, 194), "Badge", CFG.THEME.TEAL)
+mkLbl(body, UDim2.new(1, -132, 0, 20), UDim2.fromOffset(128, 194), "RightShift: UI • End: Unload", CFG.THEME.MUTED, false, 8)
+mkLbl(body, UDim2.new(1, -12, 0, 14), UDim2.fromOffset(6, 220),  "⌜⌝ Asal • Ganda Tujuan • ⊕ Skak • × Celah", CFG.THEME.MUTED, false, 8)
 
 local conns, alive = {}, true
 local dragging, dragStart, startPos
@@ -403,8 +396,8 @@ end)
 local St = {
 	sess = nil, fen = nil, locked = nil, prevBs = nil, prevCp = nil, prevMate = false,
 	prevSug = nil, lastPly = -1, myPlyMarked = -1, myBadge = nil, myUci = nil,
-	mateSfx = false, overSfx = false, cache = {}, acc1 = {}, acc2 = {}, gen = 0, mini = false,
-	lastBeat = os.clock(),
+	mateSfx = false, overSfx = false, cache = {}, seenFens = {},
+	acc1 = {}, acc2 = {}, cpl1 = {}, gen = 0, mini = false, lastBeat = os.clock(),
 }
 M.State = St
 
@@ -412,10 +405,13 @@ local function reset()
 	St.fen, St.locked, St.prevBs, St.prevCp, St.prevMate = nil, nil, nil, nil, false
 	St.prevSug, St.lastPly, St.myPlyMarked, St.myBadge, St.myUci = nil, -1, -1, nil, nil
 	St.mateSfx, St.overSfx = false, false
-	table.clear(St.acc1); table.clear(St.acc2)
+	table.clear(St.acc1); table.clear(St.acc2); table.clear(St.cpl1); table.clear(St.seenFens)
 	if M.MiniEngine.clearTables then M.MiniEngine.clearTables() end
 end
-local function avg(t) if #t == 0 then return 100 end; local s = 0; for i = 1, #t do s += t[i] end; return s / #t end
+local function avg(t, fallback)
+	if #t == 0 then return fallback or 100 end
+	local s = 0; for i = 1, #t do s += t[i] end; return s / #t
+end
 
 local function unload()
 	if not alive then return end
@@ -432,13 +428,19 @@ env.__RoChessAssistantCleanup = unload
 conns[#conns + 1] = btnClose.Activated:Connect(unload)
 conns[#conns + 1] = btnMin.Activated:Connect(function()
 	St.mini = not St.mini; body.Visible = not St.mini; evalTrack.Visible = not St.mini
-	main.Size = St.mini and UDim2.fromOffset(318, 28) or UDim2.fromOffset(318, 260)
+	main.Size = St.mini and UDim2.fromOffset(324, 28) or UDim2.fromOffset(324, 272)
 end)
 conns[#conns + 1] = bHint.Activated:Connect(function()
 	CFG.HINTS_ENABLED = not CFG.HINTS_ENABLED
 	bHint.Text = "Hint: " .. (CFG.HINTS_ENABLED and "ON" or "OFF")
 	bHint.BackgroundColor3 = CFG.HINTS_ENABLED and CFG.THEME.ACCENT or Color3.fromRGB(85, 52, 50)
 	if not CFG.HINTS_ENABLED then Overlay.clearAll() end
+	M.saveSettings()
+end)
+conns[#conns + 1] = bAD.Activated:Connect(function()
+	CFG.ANTI_DRAW = not CFG.ANTI_DRAW
+	bAD.BackgroundColor3 = CFG.ANTI_DRAW and Color3.fromRGB(52, 184, 138) or CFG.THEME.CARD_ALT
+	St.fen, St.locked = nil, nil
 	M.saveSettings()
 end)
 conns[#conns + 1] = bBdg.Activated:Connect(function()
@@ -505,20 +507,25 @@ task.spawn(function()
 					playSfx("over")
 					Overlay.clearAll()
 				end
-				lblTitle.Text = "SOVEREIGN v19.5 • GAME OVER"
+				lblTitle.Text = "OMEGA v21.0 • GAME OVER"
 				lblTitle.TextColor3 = CFG.THEME.AMBER
 				return
 			end
 
 			if not sess or not sess.engine then
 				Overlay.clearAll()
-				lblTitle.Text = "SOVEREIGN v19.5 • STANDBY"
+				lblTitle.Text = "OMEGA v21.0 • STANDBY"
 				lblTitle.TextColor3 = CFG.THEME.MUTED
 				return
 			end
 
 			local fen = Ad.getFen(sess); if not fen then return end
 			local bs = BU.parseFen(fen); if not bs then return end
+			local nf = BU.normFen(fen)
+			if St.fen ~= fen then
+				St.seenFens[nf] = (St.seenFens[nf] or 0) + 1
+			end
+
 			if not St.mateSfx and BU.isCheckmate(bs) then St.mateSfx = true; playSfx("mate") end
 
 			local spec = Ad.isSpectating(sess)
@@ -540,16 +547,18 @@ task.spawn(function()
 				lblGaps.Text = "Celah Fatal: Aman"
 			end
 
-			setEvalBar(St.prevCp or 0, St.prevMate)
-			lblEval.Text = string.format("Eval: %s • Mat: %+d • %s • D%d", St.prevCp and string.format("%+.1f", St.prevCp) or "0.0", scan.diff, scan.phase, CFG.STOCKFISH_DEPTH)
+			local curCp = St.prevCp or 0
+			local winPct = M.Analytics.toWin(curCp, St.prevMate, mySide)
+			setEvalBar(curCp, St.prevMate)
+			lblEval.Text = string.format("Eval: %+.1f • Win: %.0f%% • Mat: %+d • %s", curCp, (mySide == 1 and winPct or 100 - winPct), scan.diff, scan.phase)
 
 			if spec then
-				lblTitle.Text = "SOVEREIGN v19.5 • SPECTATOR"
+				lblTitle.Text = "OMEGA v21.0 • SPECTATOR"
 				lblTitle.TextColor3 = CFG.THEME.SPECTATE
 				if fen == St.fen then return end
 				local pBs, pSug, pMate = St.prevBs, St.prevSug, St.prevMate
 				St.fen = fen; St.gen += 1; local g = St.gen
-				local res = St.cache[fen] or M.analyzePosition(fen, CFG.STOCKFISH_DEPTH, bs)
+				local res = St.cache[fen] or M.analyzePosition(fen, CFG.STOCKFISH_DEPTH, bs, St.seenFens)
 				if not alive or g ~= St.gen or not res then return end
 				St.cache[fen] = res
 				if St.prevCp ~= nil and ply > St.lastPly and ply > 0 then
@@ -563,7 +572,7 @@ task.spawn(function()
 					else
 						St.acc2[#St.acc2 + 1] = acc; lblOpp.Text = "Hitam: " .. pretty .. " [" .. badge.label .. "]"
 					end
-					lblAcc.Text = string.format("Akurasi: P %.0f%% | H %.0f%%", avg(St.acc1), avg(St.acc2))
+					lblAcc.Text = string.format("Akurasi: P %.0f%% | H %.0f%%", avg(St.acc1, 100), avg(St.acc2, 100))
 					St.lastPly = ply
 				end
 				St.prevCp, St.prevMate, St.prevSug, St.prevBs = res.cp, res.isMate, res.best, bs
@@ -571,7 +580,7 @@ task.spawn(function()
 				return
 			end
 
-			lblTitle.Text = "SOVEREIGN v19.5 • PLAYING"
+			lblTitle.Text = "OMEGA v21.0 • " .. (CFG.ANTI_DRAW and "NO-DRAW" or "NORMAL")
 			lblTitle.TextColor3 = CFG.THEME.ACCENT
 			local myW = (mySide == 1)
 
@@ -595,14 +604,15 @@ task.spawn(function()
 			local res = St.cache[fen]
 			if not res then
 				lblStatus.Text = "Menganalisis..."
-				res = M.analyzePosition(fen, CFG.STOCKFISH_DEPTH, bs)
+				res = M.analyzePosition(fen, CFG.STOCKFISH_DEPTH, bs, St.seenFens)
 				if not alive or g ~= St.gen or not res then return end
 			end
 
 			if St.prevCp ~= nil and ply > St.lastPly and ply > 0 then
 				local oppMv = ucis[ply]
-				local ob, oAcc, _, om = M.classifyPlayed(pBs, oppMv, St.prevCp, res.cp, pMate, res.isMate, nil, myW and -1 or 1)
+				local ob, oAcc, oCpl, om = M.classifyPlayed(pBs, oppMv, St.prevCp, res.cp, pMate, res.isMate, nil, myW and -1 or 1)
 				St.acc2[#St.acc2 + 1] = oAcc
+				St.cpl1[#St.cpl1 + 1] = oCpl * 10
 				Overlay.placeBadge("slot2", oppMv, ob, not myW)
 				Overlay.showSquareHighlights(om.squares, ob, "opp")
 				lblOpp.Text = "Lawan: " .. (pBs and BU.pretty(pBs, oppMv) or oppMv) .. " [" .. ob.label .. "]"
@@ -610,9 +620,9 @@ task.spawn(function()
 				St.lastPly = ply
 			end
 
-			local trapInfo = CFG.AUTO_TRAP_SCAN and M.MiniEngine.scanTrap(bs, res.best) or nil
-			local threat = M.MiniEngine.predictThreat and M.MiniEngine.predictThreat(bs, res.best) or nil
-			local badge, myM = M.classifyHint(bs, res.best, res.cp, res.isMate, res.bookEntry, trapInfo)
+			local trapInfo = CFG.AUTO_TRAP_SCAN and M.MiniEngine.scanTrap(bs, res.best, St.seenFens) or nil
+			local threat = M.MiniEngine.predictThreat and M.MiniEngine.predictThreat(bs, res.best, St.seenFens) or nil
+			local badge, myM = M.classifyHint(bs, res.best, res.cp, res.isMate, res.bookEntry, trapInfo, res.drawAvoided)
 
 			St.cache[fen], St.locked, St.myBadge, St.prevSug, St.prevBs = res, fen, badge, res.best, bs
 			St.prevCp, St.prevMate = res.cp, res.isMate
@@ -622,7 +632,8 @@ task.spawn(function()
 			lblBestD.Text = (trapInfo and trapInfo.note) or badge.desc
 			lblThreat.Text = threat and ("Prediksi Lawan: " .. threat.pretty .. (threat.isMate and " (BAHAYA MAT!)" or "")) or "Prediksi Lawan: -"
 			lblStatus.Text = (res.source or "API") .. " • D" .. (res.depth or CFG.STOCKFISH_DEPTH)
-			lblAcc.Text = string.format("Akurasi: Kamu %.0f%% | Lawan %.0f%%", avg(St.acc1), avg(St.acc2))
+			local estElo = M.Analytics.elo(avg(St.acc1, 95), avg(St.cpl1, 20))
+			lblAcc.Text = string.format("Akurasi: L %.0f%% | Est. Elo: ~%d", avg(St.acc2, 100), estElo)
 
 			if CFG.HINTS_ENABLED then
 				Overlay.placeBadge("slot1", res.best, badge, myW)
@@ -633,5 +644,5 @@ task.spawn(function()
 	end
 end)
 
-print("[RoChess v19.5 Sovereign] Modul 04 aktif")
+print("[RoChess v21.0 OMEGA] Modul 04 aktif")
 return M
