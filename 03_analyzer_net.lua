@@ -1,4 +1,4 @@
--- 03_analyzer_net.lua (v19.5 Sovereign: Fatal Gap Scanner + Threat Radar + 4-Layer Engine)
+-- 03_analyzer_net.lua (v21.0 OMEGA: Multi-PV 5 Anti-Draw Selector + Fatal Gaps + Tactical Classifier)
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local M = assert(env.RoChessMod, "Load 01 & 02 terlebih dahulu")
 local BU, DIRS, VAL = M.BoardUtil, M.DIRS, M.PIECE_VAL
@@ -186,7 +186,7 @@ M.scanBoard = function(bs)
 	return { diff = wPts - bPts, phase = phase, hangW = hangW, hangB = hangB }
 end
 
-M.classifyHint = function(bs, uci, cp, isMate, bookE, trapInfo)
+M.classifyHint = function(bs, uci, cp, isMate, bookE, trapInfo, drawAvoided)
 	local m = M.analyzeMove(bs, uci, trapInfo)
 	local side = bs.side
 	local myEval = (cp or 0) * side
@@ -194,6 +194,7 @@ M.classifyHint = function(bs, uci, cp, isMate, bookE, trapInfo)
 	if m.isBackRank then return BADGES.BACK_RANK, m end
 	if m.isMate then return BADGES.CHECKMATE, m end
 	if isMate and myEval > 0 then return BADGES.MATE_NET, m end
+	if drawAvoided then return BADGES.ANTI_DRAW, m end
 	if bookE and bookE.best == uci then
 		return (bookE.risk == "Jebakan" and BADGES.OPENING_TRAP or (bookE.risk == "Gambit" and BADGES.GAMBIT or BADGES.BOOK)), m
 	end
@@ -262,14 +263,14 @@ local function httpGet(url)
 	for i = 1, CFG.MAX_RETRIES do
 		local body
 		if type(httpReq) == "function" then
-			local ok, r = pcall(httpReq, { Url = url, Method = "GET", Headers = { ["User-Agent"] = "RoChessSovereign/19.5" } })
+			local ok, r = pcall(httpReq, { Url = url, Method = "GET", Headers = { ["User-Agent"] = "RoChessOMEGA/21.0" } })
 			if ok and r and (r.StatusCode == 200 or r.Success) then body = r.Body end
 		else
 			local ok, r = pcall(game.HttpGet, game, url)
 			if ok then body = r end
 		end
 		if body and body ~= "" then return body end
-		task.wait(0.14 * i)
+		task.wait(0.12 * i)
 	end
 end
 
@@ -288,42 +289,77 @@ local function querySF(fen, depth)
 	return { best = best, cp = cp, eval = isM and ("M" .. mp) or string.format("%+.1f", cp), isMate = isM, depth = d, source = "Stockfish v2", pv = (data.continuation and data.continuation ~= "" and data.continuation or best) }
 end
 
-local function queryLichess(fen)
+local function queryLichess(fen, bs, seenFens)
 	if not CFG.USE_LICHESS_FALLBACK then return nil end
-	local body = httpGet("https://lichess.org/api/cloud-eval?fen=" .. Http:UrlEncode(fen) .. "&multiPv=3")
+	local body = httpGet("https://lichess.org/api/cloud-eval?fen=" .. Http:UrlEncode(fen) .. "&multiPv=5")
 	if not body then M.ApiHealth.lcFail += 1; return nil end
 	local ok, d = pcall(Http.JSONDecode, Http, body)
 	if not ok or type(d) ~= "table" or type(d.pvs) ~= "table" or #d.pvs == 0 then M.ApiHealth.lcFail += 1; return nil end
-	local top = d.pvs[1]
-	local mv = {}; for s in (top.moves or ""):gmatch("%S+") do mv[#mv + 1] = s; if #mv >= 6 then break end end
+
+	local chosen, avoided = d.pvs[1], false
+	if CFG.ANTI_DRAW and bs then
+		for i, pv in ipairs(d.pvs) do
+			local first = (pv.moves or ""):match("^(%S+)")
+			if first then
+				local isDraw = BU.isDrawRiskMove(bs, first, seenFens)
+				if not isDraw then
+					chosen = pv
+					if i > 1 then avoided = true end
+					break
+				end
+			end
+		end
+	end
+
+	local mv = {}; for s in (chosen.moves or ""):gmatch("%S+") do mv[#mv + 1] = s; if #mv >= 6 then break end end
 	if #mv == 0 then M.ApiHealth.lcFail += 1; return nil end
-	local isM = top.mate ~= nil
-	local cp = isM and ((top.mate >= 0) and 99 or -99) or ((tonumber(top.cp) or 0) / 100)
-	M.ApiHealth.lcFail = 0; M.ApiHealth.lastSource = "Lichess Cloud"; M.ApiHealth.lastOkAt = os.time()
-	return { best = mv[1], cp = cp, eval = isM and ("M" .. top.mate) or string.format("%+.1f", cp), isMate = isM, depth = tonumber(d.depth) or 30, source = "Lichess Cloud", pv = table.concat(mv, " ") }
+	local isM = chosen.mate ~= nil
+	local cp = isM and ((chosen.mate >= 0) and 99 or -99) or ((tonumber(chosen.cp) or 0) / 100)
+	M.ApiHealth.lcFail = 0; M.ApiHealth.lastSource = avoided and "Lichess (Anti-Draw)" or "Lichess Cloud"; M.ApiHealth.lastOkAt = os.time()
+	return {
+		best = mv[1], cp = cp, eval = isM and ("M" .. chosen.mate) or string.format("%+.1f", cp),
+		isMate = isM, depth = tonumber(d.depth) or 32, source = M.ApiHealth.lastSource,
+		pv = table.concat(mv, " "), drawAvoided = avoided,
+	}
 end
 
-local function queryChessDB(fen, bs)
+local function queryChessDB(fen, bs, seenFens)
 	local body = httpGet("https://www.chessdb.cn/cdb.php?action=querybest&board=" .. Http:UrlEncode(fen))
 	if not body then M.ApiHealth.cdbFail += 1; return nil end
 	local uci = body:match("move:([a-h][1-8][a-h][1-8][qrbn]?)")
 	if not uci or #uci < 4 then M.ApiHealth.cdbFail += 1; return nil end
+	if CFG.ANTI_DRAW and bs and BU.isDrawRiskMove(bs, uci, seenFens) then return nil end
 	local nb = bs and BU.applyUci(bs, uci)
-	local sc = nb and M.MiniEngine.search(nb, 2, 2200, 0.22)
+	local sc = nb and M.MiniEngine.search(nb, 2, 2400, 0.22, seenFens)
 	local cp = sc and sc.cp or 0
 	M.ApiHealth.cdbFail = 0; M.ApiHealth.lastSource = "ChessDB GM"; M.ApiHealth.lastOkAt = os.time()
 	return { best = uci, cp = cp, eval = string.format("%+.1f", cp), isMate = sc and sc.isMate or false, depth = 22, source = "ChessDB GM", pv = uci }
 end
 
-M.analyzePosition = function(fen, depth, bs)
+M.analyzePosition = function(fen, depth, bs, seenFens)
 	local be = M.lookupBook(fen)
 	if be and be.best and bs and (bs.full or 1) <= 10 then
 		return { best = be.best, cp = be.cp, eval = be.eval, isMate = false, depth = depth, source = "Book 0ms", pv = be.best, bookEntry = be }
 	end
 	local res = querySF(fen, depth)
-		or queryLichess(fen)
-		or queryChessDB(fen, bs)
-		or (CFG.USE_LOCAL_ENGINE and bs and M.MiniEngine.search(bs, 4, 18000, 1.05))
+	if res and CFG.ANTI_DRAW and bs then
+		local isDraw, reason = BU.isDrawRiskMove(bs, res.best, seenFens)
+		if isDraw then
+			local alt = queryLichess(fen, bs, seenFens)
+				or queryChessDB(fen, bs, seenFens)
+				or M.MiniEngine.search(bs, CFG.LOCAL_MAX_DEPTH, CFG.LOCAL_MAX_NODES, CFG.LOCAL_TIME_BUDGET, seenFens)
+			if alt and alt.best ~= res.best then
+				alt.source = (alt.source or "Alt") .. " [No-" .. reason .. "]"
+				alt.drawAvoided = true
+				res = alt
+				if M.Guardian then M.Guardian.drawsAvoided = (M.Guardian.drawsAvoided or 0) + 1 end
+			end
+		end
+	end
+	res = res
+		or queryLichess(fen, bs, seenFens)
+		or queryChessDB(fen, bs, seenFens)
+		or (CFG.USE_LOCAL_ENGINE and bs and M.MiniEngine.search(bs, CFG.LOCAL_MAX_DEPTH, CFG.LOCAL_MAX_NODES, CFG.LOCAL_TIME_BUDGET, seenFens))
 	if res then res.bookEntry = be end
 	return res
 end
