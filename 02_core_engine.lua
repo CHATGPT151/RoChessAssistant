@@ -1,4 +1,4 @@
--- 02_core_engine.lua (v29.0 PURE-STRENGTH: 100% Native RoChess API + Objective Eval + High-Depth PVS/TT/NMP/LMR)
+-- 02_core_engine.lua (v29.1 PURE-PURGE: 100% Native RoChess API + Persistent TT + Instant Abort on Unload)
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local M = assert(env.RoChessMod, "Load 01_config_badges.lua terlebih dahulu")
 local CFG = M.CFG
@@ -10,13 +10,18 @@ local Bot = M.Bot
 local abs, max, min, clock, floor = math.abs, math.max, math.min, os.clock, math.floor
 local PIECE_VAL = { 100, 320, 335, 500, 950, 20000 }
 
+-- Tabel pencarian persisten antar langkah (dibersihkan total saat new game / unload)
+local GLOBAL_TT = {}
+local GLOBAL_HISTORY = {}
+local GLOBAL_KILLERS1 = {}
+local GLOBAL_KILLERS2 = {}
+
 local function getMoveAccessors()
 	local e = M.Engine or Engine
 	if not e then return nil end
 	return e.moveFrom, e.moveTo, e.movePromo, e.moveFlag
 end
 
--- Evaluasi murni objektif dari Bot.evaluate bawaan game (tanpa distorsi agresif)
 local function evalPos(pos)
 	local bMod = M.Bot or Bot
 	if bMod and type(bMod.evaluate) == "function" then
@@ -44,21 +49,25 @@ end
 
 local function runNativeSearch(pos, opts)
 	local e = M.Engine or Engine
-	if not e then return nil end
+	if not e or not M.Active then return nil end
 	local mFrom, mTo, mPromo, mFlag = getMoveAccessors()
 	if not (mFrom and mTo and mPromo and mFlag) then return nil end
 
 	local startTime = clock()
-	local seconds   = math.clamp(opts.seconds or 4.0, 0.05, 45)
+	local seconds   = math.clamp(opts.seconds or 5.5, 0.05, 45)
 	local maxDepth  = math.clamp(floor(opts.depth or 20), 1, 32)
 	local maxLines  = math.clamp(floor(opts.lines or 1), 1, 3)
 	local slice     = math.clamp(opts.slice or CFG.LOCAL_SLICE or 0.009, 0.002, 0.015)
-	local cancelled = opts.cancelled or function() return false end
+	local userCancel = opts.cancelled or function() return false end
 	local progress  = opts.progress
 
 	local deadline, lastYield = startTime + seconds, startTime
 	local nodes, aborted, rootSide = 0, false, pos.side
-	local TT, history, killers1, killers2, qBuffers = {}, {}, {}, {}, {}
+	local qBuffers = {}
+
+	local function isCancelled()
+		return (not M.Active) or userCancel()
+	end
 
 	local function isQuiet(mv)
 		return pos.board[mTo(mv)] == 0 and mFlag(mv) ~= e.F_EP and mPromo(mv) == 0
@@ -76,12 +85,12 @@ local function runNativeSearch(pos, opts)
 			elseif promo ~= 0 then
 				scores[i] = 900000 + (PIECE_VAL[promo] or 0) + (PIECE_VAL[cap] or 0)
 			elseif cap == 0 then
-				if mv == killers1[ply] then
+				if mv == GLOBAL_KILLERS1[ply] then
 					scores[i] = 15000
-				elseif mv == killers2[ply] then
+				elseif mv == GLOBAL_KILLERS2[ply] then
 					scores[i] = 14000
 				else
-					scores[i] = history[mv * side] or 0
+					scores[i] = GLOBAL_HISTORY[mv * side] or 0
 				end
 			else
 				local att = abs(pos.board[mFrom(mv)])
@@ -101,7 +110,6 @@ local function runNativeSearch(pos, opts)
 		return moves[idx]
 	end
 
-	-- Cek waktu & yield setiap 128 node untuk mendongkrak NPS & kedalaman
 	local function checkTime()
 		nodes += 1
 		if nodes % 128 ~= 0 then return not aborted end
@@ -111,7 +119,7 @@ local function runNativeSearch(pos, opts)
 			now = clock()
 			lastYield = now
 		end
-		aborted = (now >= deadline) or cancelled()
+		aborted = (now >= deadline) or isCancelled()
 		return not aborted
 	end
 
@@ -178,7 +186,7 @@ local function runNativeSearch(pos, opts)
 
 		local h1, h2, half = pos.h1, pos.h2, pos.halfmove
 		local slot = bit32.band(h1, 65535)
-		local entry = TT[slot]
+		local entry = GLOBAL_TT[slot]
 		local rep = pos:repetitionCount()
 		if entry and (entry.h1 ~= h1 or entry.h2 ~= h2 or entry.half ~= half or rep > 1) then
 			entry = nil
@@ -195,7 +203,6 @@ local function runNativeSearch(pos, opts)
 		if #moves == 0 then return inChk and (-30000 + ply) or 0 end
 		if half >= 100 or rep >= 3 or pos:insufficientMaterial() then return 0 end
 
-		-- Null-Move Pruning (NMP) konservatif untuk menghindari zugzwang di endgame
 		if allowNull and not inChk and depth >= 3 and ply > 0 and hasNonPawnMaterial(pos) then
 			if type(pos.makeNullMove) == "function" and type(pos.undoNullMove) == "function" then
 				local R = (depth >= 7) and 3 or 2
@@ -220,7 +227,7 @@ local function runNativeSearch(pos, opts)
 			else
 				local givesChk = pos:inCheck()
 				local canReduce = (depth >= 3 and i >= 5 and quiet and not inChk and not givesChk
-					and mv ~= killers1[ply] and mv ~= killers2[ply] and beta == alpha + 1)
+					and mv ~= GLOBAL_KILLERS1[ply] and mv ~= GLOBAL_KILLERS2[ply] and beta == alpha + 1)
 				if canReduce then
 					local red = (i >= 14 and depth >= 6) and 2 or 1
 					sc = -negamax(depth - 1 - red, -alpha - 1, -alpha, ply + 1, true)
@@ -239,9 +246,9 @@ local function runNativeSearch(pos, opts)
 			alpha = max(alpha, sc)
 			if alpha >= beta then
 				if quiet then
-					if killers1[ply] ~= mv then killers2[ply], killers1[ply] = killers1[ply], mv end
+					if GLOBAL_KILLERS1[ply] ~= mv then GLOBAL_KILLERS2[ply], GLOBAL_KILLERS1[ply] = GLOBAL_KILLERS1[ply], mv end
 					local hk = mv * pos.side
-					history[hk] = min(16000, (history[hk] or 0) + depth * depth)
+					GLOBAL_HISTORY[hk] = min(16000, (GLOBAL_HISTORY[hk] or 0) + depth * depth)
 				end
 				break
 			end
@@ -250,10 +257,10 @@ local function runNativeSearch(pos, opts)
 		if rep < 2 and (not entry or entry.depth <= depth) then
 			local stored = bestScore
 			if stored > 29000 then stored += ply elseif stored < -29000 then stored -= ply end
-			local t = TT[slot] or {}
+			local t = GLOBAL_TT[slot] or {}
 			t.h1, t.h2, t.half, t.depth, t.best, t.score = h1, h2, half, depth, bestMove, stored
 			t.bound = (bestScore <= origAlpha) and -1 or ((bestScore >= beta) and 1 or 0)
-			TT[slot] = t
+			GLOBAL_TT[slot] = t
 		end
 		return bestScore
 	end
@@ -279,7 +286,7 @@ local function runNativeSearch(pos, opts)
 	local lastScore = bestEval
 
 	for d = 1, maxDepth do
-		if clock() >= deadline or cancelled() then break end
+		if clock() >= deadline or isCancelled() then break end
 		local scores = scoreMoves(rootMoves, bestMove, 0)
 		local top = {}
 		local win = 40
@@ -318,7 +325,7 @@ local function runNativeSearch(pos, opts)
 		if abs(lastScore) > 29000 then break end
 	end
 
-	if cancelled() then return nil end
+	if isCancelled() then return nil end
 	result.nodes = nodes
 	result.elapsed = clock() - startTime
 	return result
@@ -403,15 +410,23 @@ end
 
 local ME = {}
 M.MiniEngine = ME
-function ME.clearTables() end
+
+function ME.clearTables()
+	table.clear(GLOBAL_TT)
+	table.clear(GLOBAL_HISTORY)
+	table.clear(GLOBAL_KILLERS1)
+	table.clear(GLOBAL_KILLERS2)
+end
+
 function ME.evaluate(pos) return pos and evalPos(pos) or 0 end
 
 function ME.search(pos, maxDepth, timeBudget)
-	if not pos then return nil end
+	if not pos or not M.Active then return nil end
 	local r = runNativeSearch(pos, {
 		depth = maxDepth or CFG.LOCAL_MAX_DEPTH or 20,
-		seconds = timeBudget or CFG.LOCAL_TIME_BUDGET or 4.0,
+		seconds = timeBudget or CFG.LOCAL_TIME_BUDGET or 5.5,
 		lines = 1,
+		cancelled = function() return not M.Active end,
 	})
 	if not r or not r.best then return nil end
 	return {
@@ -425,6 +440,7 @@ function ME.search(pos, maxDepth, timeBudget)
 end
 
 function ME.predictThreat(pos, myUci)
+	if not M.Active then return nil end
 	local nb = BU.applyMove(pos, myUci)
 	if not nb then return nil end
 	local r = ME.search(nb, 3, 0.25)
@@ -471,5 +487,5 @@ function Ad.isMyTurn(sess)
 	return ok and (res == true)
 end
 
-print("[RoChess v29.0] 02_core_engine aktif (PURE-STRENGTH Objective Eval)")
+print("[RoChess v29.1] 02_core_engine aktif (Persistent TT + Instant Abort)")
 return M
