@@ -1,4 +1,4 @@
--- 02_core_engine.lua (v19.5 Sovereign: TT + Killer + History + QSearch + Fatal Gap Evaluator)
+-- 02_core_engine.lua (v21.0 OMEGA: Tapered Eval + Mobility + Open Files + TT/Killer/History/QSearch + Anti-Draw)
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local M = assert(env.RoChessMod, "Load 01_config_badges.lua terlebih dahulu")
 local Engine, App = M.Engine, M.App
@@ -6,7 +6,7 @@ local Engine, App = M.Engine, M.App
 local PIECE_MAP = { P=1, N=2, B=3, R=4, Q=5, K=6, p=-1, n=-2, b=-3, r=-4, q=-5, k=-6 }
 local PIECE_CHR = { [1]="P",[2]="N",[3]="B",[4]="R",[5]="Q",[6]="K",[-1]="p",[-2]="n",[-3]="b",[-4]="r",[-5]="q",[-6]="k",[0]="." }
 local PIECE_VAL = { [0]=0,[1]=1,[2]=3,[3]=3,[4]=5,[5]=9,[6]=0 }
-local PIECE_CP  = { [0]=0,[1]=100,[2]=325,[3]=345,[4]=505,[5]=930,[6]=20000 }
+local PIECE_CP  = { [0]=0,[1]=100,[2]=325,[3]=345,[4]=510,[5]=940,[6]=20000 }
 local FILES     = { "a","b","c","d","e","f","g","h" }
 local KNIGHT_D  = { {1,2},{2,1},{2,-1},{1,-2},{-1,-2},{-2,-1},{-2,1},{-1,2} }
 local KING_D    = { {-1,-1},{0,-1},{1,-1},{-1,0},{1,0},{-1,1},{0,1},{1,1} }
@@ -278,6 +278,37 @@ end
 
 function BU.isCheckmate(bs) return bs and BU.inCheck(bs, bs.side) and #BU.genLegal(bs, false)==0 end
 function BU.isStalemate(bs) return bs and not BU.inCheck(bs, bs.side) and #BU.genLegal(bs, false)==0 end
+
+-- ===== OMEGA ANTI-DRAW DETECTORS =====
+function BU.isInsufficientMaterial(bs)
+	local g = bs.board
+	local wM, bM = 0, 0
+	for sq = 1, 64 do
+		local p = g[sq]
+		if p ~= 0 then
+			local pt = math.abs(p)
+			if pt == 1 or pt == 4 or pt == 5 then return false end
+			if pt == 2 or pt == 3 then
+				if p > 0 then wM += 1 else bM += 1 end
+			end
+		end
+	end
+	return (wM <= 1 and bM <= 1)
+end
+
+function BU.isDrawRiskMove(bs, uci, seenFens)
+	local nb = BU.applyUci(bs, uci)
+	if not nb then return true, "illegal" end
+	if BU.isStalemate(nb) then return true, "stalemate" end
+	if BU.isInsufficientMaterial(nb) then return true, "material" end
+	if (nb.half or 0) >= 98 then return true, "50move" end
+	if seenFens then
+		local h = BU.normFen(BU.toFen(nb))
+		if (seenFens[h] or 0) >= 1 then return true, "repetition" end
+	end
+	return false, nil
+end
+
 function BU.pretty(bs, uci)
 	if not uci or #uci<4 or not bs then return uci or "-" end
 	local fSq, tSq = BU.algToSq(uci:sub(1,2)), BU.algToSq(uci:sub(3,4))
@@ -322,18 +353,18 @@ M.Adapter = {
 	end,
 }
 
-local PST_P = {0,0,0,0,0,0,0,0, 5,10,10,-24,-24,10,10,5, 6,-4,-10,2,2,-10,-4,6, 0,0,0,28,28,0,0,0, 6,6,14,32,32,14,6,6, 14,14,26,38,38,26,14,14, 58,58,58,58,58,58,58,58, 0,0,0,0,0,0,0,0}
-local PST_N = {-52,-40,-30,-30,-30,-30,-40,-52,-40,-20,0,8,8,0,-20,-40,-30,8,16,22,22,16,8,-30,-30,8,22,28,28,22,8,-30,-30,8,22,28,28,22,8,-30,-30,8,16,22,22,16,8,-30,-40,-20,0,0,0,0,-20,-40,-52,-40,-30,-30,-30,-30,-40,-52}
-local PST_B = {-20,-10,-10,-10,-10,-10,-10,-20,-10,8,0,0,0,0,8,-10,-10,12,12,14,14,12,12,-10,-10,0,14,18,18,14,0,-10,-10,8,12,18,18,12,8,-10,-10,0,12,14,14,12,0,-10,-10,8,0,0,0,0,8,-10,-20,-10,-10,-10,-10,-10,-10,-20}
-local PST_R = {0,0,8,12,12,8,0,0,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,12,16,16,16,16,16,16,12,0,0,0,4,4,0,0,0}
+-- Tapered Piece-Square Tables
+local PST_P = {0,0,0,0,0,0,0,0, 5,10,10,-24,-24,10,10,5, 6,-4,-10,2,2,-10,-4,6, 0,0,0,30,30,0,0,0, 6,6,14,34,34,14,6,6, 16,16,28,42,42,28,16,16, 62,62,62,62,62,62,62,62, 0,0,0,0,0,0,0,0}
+local PST_N = {-52,-40,-30,-30,-30,-30,-40,-52,-40,-20,0,8,8,0,-20,-40,-30,8,16,24,24,16,8,-30,-30,8,24,30,30,24,8,-30,-30,8,24,30,30,24,8,-30,-30,8,16,24,24,16,8,-30,-40,-20,0,0,0,0,-20,-40,-52,-40,-30,-30,-30,-30,-40,-52}
+local PST_B = {-20,-10,-10,-10,-10,-10,-10,-20,-10,8,0,0,0,0,8,-10,-10,12,12,16,16,12,12,-10,-10,0,16,20,20,16,0,-10,-10,8,12,20,20,12,8,-10,-10,0,12,16,16,12,0,-10,-10,8,0,0,0,0,8,-10,-20,-10,-10,-10,-10,-10,-10,-20}
+local PST_R = {0,0,8,14,14,8,0,0,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,14,18,18,18,18,18,18,14,0,0,0,6,6,0,0,0}
 local PST_Q = {-20,-10,-10,-5,-5,-10,-10,-20,-10,0,0,0,0,0,0,-10,-10,0,6,6,6,6,0,-10,-5,0,6,10,10,6,0,-5,-5,0,6,10,10,6,0,-5,-10,0,6,6,6,6,0,-10,-10,0,0,0,0,0,0,-10,-20,-10,-10,-5,-5,-10,-10,-20}
-local PST_K_MID = {22,34,12,0,0,12,34,22, 20,22,0,0,0,0,22,20, -12,-22,-22,-22,-22,-22,-22,-12, -22,-32,-32,-42,-42,-32,-32,-22, -32,-42,-42,-52,-52,-42,-42,-32, -32,-42,-42,-52,-52,-42,-42,-32, -32,-42,-42,-52,-52,-42,-42,-32, -32,-42,-42,-52,-52,-42,-42,-32}
-local PST_K_END = {-50,-30,-30,-30,-30,-30,-30,-50, -30,-30,0,0,0,0,-30,-30, -30,-10,22,32,32,22,-10,-30, -30,-10,32,44,44,32,-10,-30, -30,-10,32,44,44,32,-10,-30, -30,-10,22,32,32,22,-10,-30, -30,-20,-10,0,0,-10,-20,-30, -50,-40,-30,-20,-20,-30,-40,-50}
+local PST_K_MID = {24,36,12,0,0,12,36,24, 22,22,0,0,0,0,22,22, -12,-22,-22,-22,-22,-22,-22,-12, -22,-32,-32,-42,-42,-32,-32,-22, -32,-42,-42,-52,-52,-42,-42,-32, -32,-42,-42,-52,-52,-42,-42,-32, -32,-42,-42,-52,-52,-42,-42,-32, -32,-42,-42,-52,-52,-42,-42,-32}
+local PST_K_END = {-50,-30,-30,-30,-30,-30,-30,-50, -30,-30,0,0,0,0,-30,-30, -30,-10,24,34,34,24,-10,-30, -30,-10,34,46,46,34,-10,-30, -30,-10,34,46,46,34,-10,-30, -30,-10,24,34,34,24,-10,-30, -30,-20,-10,0,0,-10,-20,-30, -50,-40,-30,-20,-20,-30,-40,-50}
 local PST_MAP = { [1]=PST_P, [2]=PST_N, [3]=PST_B, [4]=PST_R, [5]=PST_Q }
 
 local TT, KILLERS, HISTORY = {}, {}, {}
-local TT_MAX = 18000
-local TT_COUNT = 0
+local TT_MAX, TT_COUNT = 26000, 0
 
 local ME = {}
 M.MiniEngine = ME
@@ -342,17 +373,54 @@ function ME.clearTables()
 	table.clear(TT); table.clear(KILLERS); table.clear(HISTORY); TT_COUNT = 0
 end
 
+local function mobilityScore(g, sq, pt, side)
+	local f, r = BU.sqToFR(sq)
+	local m = 0
+	if pt == 2 then
+		for _, d in ipairs(KNIGHT_D) do
+			local nf, nr = f + d[1], r + d[2]
+			if nf >= 1 and nf <= 8 and nr >= 1 and nr <= 8 and g[(nr - 1) * 8 + nf] * side <= 0 then
+				m += 4
+			end
+		end
+	elseif pt == 3 or pt == 4 then
+		local dirs = (pt == 3) and BISHOP_D or ROOK_D
+		local wt = (pt == 3) and 4 or 3
+		for _, d in ipairs(dirs) do
+			local nf, nr = f + d[1], r + d[2]
+			while nf >= 1 and nf <= 8 and nr >= 1 and nr <= 8 do
+				local occ = g[(nr - 1) * 8 + nf]
+				if occ == 0 then m += wt
+				else if occ * side < 0 then m += wt end; break end
+				nf += d[1]; nr += d[2]
+			end
+		end
+	end
+	return m
+end
+
 function ME.eval(bs)
-	local s, wB, bB, nonPawn = 0, 0, 0, 0
+	local mg, eg, phase = 0, 0, 0
+	local wB, bB = 0, 0
+	local wPFiles, bPFiles = {0,0,0,0,0,0,0,0}, {0,0,0,0,0,0,0,0}
 	local g = bs.board
+
 	for sq = 1, 64 do
 		local p = g[sq]
 		if p ~= 0 then
 			local pt = math.abs(p)
-			if pt == 2 or pt == 3 then nonPawn += 1 elseif pt == 4 then nonPawn += 2 elseif pt == 5 then nonPawn += 4 end
+			if pt == 1 then
+				local f = ((sq - 1) % 8) + 1
+				if p > 0 then wPFiles[f] += 1 else bPFiles[f] += 1 end
+			elseif pt == 2 or pt == 3 then phase += 1
+			elseif pt == 4 then phase += 2
+			elseif pt == 5 then phase += 4 end
 		end
 	end
-	local isEndgame = (nonPawn <= 10)
+
+	local mgW = math.clamp(phase, 0, 24)
+	local egW = 24 - mgW
+
 	for sq = 1, 64 do
 		local p = g[sq]
 		if p ~= 0 then
@@ -360,25 +428,28 @@ function ME.eval(bs)
 			local f, r = BU.sqToFR(sq)
 			local idx = (side == 1) and ((r - 1) * 8 + f) or ((8 - r) * 8 + f)
 			if pt == 3 then if side == 1 then wB += 1 else bB += 1 end end
+
 			if pt == 6 then
-				local ktbl = isEndgame and PST_K_END or PST_K_MID
-				s += side * (ktbl[idx] or 0)
-				if not isEndgame then
-					local shieldR = r + side
-					if shieldR >= 1 and shieldR <= 8 then
-						for df = -1, 1 do
-							local ff = f + df
-							if ff >= 1 and ff <= 8 then
-								local sp = g[(shieldR - 1) * 8 + ff]
-								if sp == side then s += side * 14
-								elseif sp == 0 then s -= side * 16 end
-							end
+				mg += side * (PST_K_MID[idx] or 0)
+				eg += side * (PST_K_END[idx] or 0)
+				local shieldR = r + side
+				if shieldR >= 1 and shieldR <= 8 then
+					for df = -1, 1 do
+						local ff = f + df
+						if ff >= 1 and ff <= 8 then
+							local sp = g[(shieldR - 1) * 8 + ff]
+							if sp == side then mg += side * 14
+							elseif sp == 0 then mg -= side * 16 end
 						end
 					end
 				end
 			else
-				s += side * (PIECE_CP[pt] + (PST_MAP[pt][idx] or 0))
+				local val = PIECE_CP[pt] + (PST_MAP[pt][idx] or 0)
+				mg += side * val
+				eg += side * val
+
 				if pt == 1 then
+					-- Passed pawn scaling
 					local passed = true
 					for rr = r + side, (side == 1 and 8 or 1), side do
 						for df = -1, 1 do
@@ -391,32 +462,54 @@ function ME.eval(bs)
 					end
 					if passed then
 						local adv = (side == 1) and r or (9 - r)
-						s += side * (adv * adv * 4.5)
+						local bonus = adv * adv * 5
+						mg += side * (bonus * 0.65)
+						eg += side * (bonus * 1.25)
 					end
+				elseif pt == 2 or pt == 3 then
+					local mob = mobilityScore(g, sq, pt, side)
+					mg += side * mob
+					eg += side * (mob * 0.8)
 				elseif pt == 4 then
-					if (side == 1 and r == 7) or (side == -1 and r == 2) then s += side * 24 end
+					local mob = mobilityScore(g, sq, pt, side)
+					mg += side * mob
+					eg += side * mob
+					local ownP = (side == 1) and wPFiles[f] or bPFiles[f]
+					local oppP = (side == 1) and bPFiles[f] or wPFiles[f]
+					if ownP == 0 then
+						local openB = (oppP == 0) and 28 or 14
+						mg += side * openB
+						eg += side * (openB * 0.6)
+					end
+					if (side == 1 and r == 7) or (side == -1 and r == 2) then
+						mg += side * 22; eg += side * 30
+					end
 				end
 			end
 		end
 	end
-	if wB >= 2 then s += 42 end
-	if bB >= 2 then s -= 42 end
-	return s * bs.side
+
+	-- Bishop pair
+	if wB >= 2 then mg += 42; eg += 54 end
+	if bB >= 2 then mg -= 42; eg -= 54 end
+
+	local score = math.floor((mg * mgW + eg * egW) / 24)
+	return score * bs.side
 end
 
 local function ord(m, ttBest, ply)
 	local k1 = KILLERS[ply] and KILLERS[ply][1]
 	local k2 = KILLERS[ply] and KILLERS[ply][2]
 	table.sort(m, function(a, b)
-		local sa = (a.uci == ttBest and 100000 or 0)
-			+ (a.captured ~= 0 and (20000 + PIECE_CP[math.abs(a.captured)] * 10 - PIECE_CP[math.abs(a.moving)]) or 0)
-			+ (a.promo and 18000 or 0)
-			+ (a.uci == k1 and 9000 or (a.uci == k2 and 8000 or 0))
+		local sa = (a.uci == ttBest and 120000 or 0)
+			+ (a.captured ~= 0 and (25000 + PIECE_CP[math.abs(a.captured)] * 10 - PIECE_CP[math.abs(a.moving)]) or 0)
+			+ (a.promo and 20000 or 0)
+			+ (a.uci == k1 and 9500 or (a.uci == k2 and 8500 or 0))
 			+ (HISTORY[a.uci] or 0)
-		local sb = (b.uci == ttBest and 100000 or 0)
-			+ (b.captured ~= 0 and (20000 + PIECE_CP[math.abs(b.captured)] * 10 - PIECE_CP[math.abs(b.moving)]) or 0)
-			+ (b.promo and 18000 or 0)
-			+ (b.uci == k1 and 9000 or (b.uci == k2 and 8000 or 0))
+		local sb = (b.uci == ttBest and 120000 or 0)
+			+ (b.captured ~= 0 and (25000 + PIECE_CP[math.abs(b.captured)] * 10 - PIECE_CP[math.abs(b.moving)]) or 0)
+			+ (b.promo and 20000 or 0)
+			+ (b.uci == k1 and 9500 or (b.uci == k2 and 8500 or 0))
 			+ (HISTORY[b.uci] or 0)
 		return sa > sb
 	end)
@@ -432,6 +525,11 @@ local function qsearch(bs, alpha, beta, cnt, qDepth)
 	if #caps == 0 then return stand end
 	ord(caps, nil, 99)
 	for _, m in ipairs(caps) do
+		-- Delta pruning untuk kecepatan
+		local gain = PIECE_CP[math.abs(m.captured or 0)] + (m.promo and 800 or 0) + 180
+		if stand + gain < alpha and qDepth <= 2 then
+			continue
+		end
 		local nb = BU.applyUci(bs, m.uci)
 		if nb then
 			local sc = -qsearch(nb, -beta, -alpha, cnt, qDepth - 1)
@@ -442,12 +540,24 @@ local function qsearch(bs, alpha, beta, cnt, qDepth)
 	return alpha
 end
 
-local function ab(bs, d, alpha, beta, cnt, ply)
+local function ab(bs, d, alpha, beta, cnt, ply, seenFens)
 	cnt.n += 1
 	if cnt.n > cnt.max or os.clock() > cnt.deadline then
 		cnt.aborted = true
 		return ME.eval(bs)
 	end
+
+	local contempt = (M.CFG and M.CFG.ANTI_DRAW and M.CFG.CONTEMPT) or 55
+	if BU.isInsufficientMaterial(bs) or (bs.half or 0) >= 100 then
+		return -contempt * 2
+	end
+	if seenFens and ply > 0 then
+		local nf = BU.normFen(BU.toFen(bs))
+		if (seenFens[nf] or 0) >= 2 then
+			return -contempt * 5
+		end
+	end
+
 	local origAlpha = alpha
 	local h = BU.fastHash(bs)
 	local tte = TT[h]
@@ -457,16 +567,29 @@ local function ab(bs, d, alpha, beta, cnt, ply)
 		elseif tte.flag == 2 and tte.sc < beta then beta = tte.sc end
 		if alpha >= beta then return tte.sc end
 	end
+
+	local inChk = BU.inCheck(bs, bs.side)
+	if inChk and d < 6 and ply < 10 then d += 1 end -- Check extension
 	if d <= 0 then return qsearch(bs, alpha, beta, cnt, 4) end
+
 	local mv = BU.genLegal(bs, false)
-	if #mv == 0 then return BU.inCheck(bs, bs.side) and (-25000 + ply) or 0 end
+	if #mv == 0 then
+		return inChk and (-26000 + ply) or (-contempt * 4)
+	end
 	ord(mv, tte and tte.best or nil, ply)
 
 	local best, bestUci = -30000, mv[1].uci
-	for _, m in ipairs(mv) do
+	for i, m in ipairs(mv) do
 		local nb = BU.applyUci(bs, m.uci)
 		if nb then
-			local sc = -ab(nb, d - 1, -beta, -alpha, cnt, ply + 1)
+			local reduction = (i >= 5 and d >= 3 and m.captured == 0 and not m.promo and not inChk) and 1 or 0
+			local sc = -ab(nb, d - 1 - reduction, -beta, -alpha, cnt, ply + 1, seenFens)
+			if reduction > 0 and sc > alpha and not cnt.aborted then
+				sc = -ab(nb, d - 1, -beta, -alpha, cnt, ply + 1, seenFens)
+			end
+			if (bs.half or 0) >= 65 and (m.captured ~= 0 or math.abs(m.moving) == 1) then
+				sc += 42
+			end
 			if cnt.aborted then return best end
 			if sc > best then best = sc; bestUci = m.uci end
 			if sc > alpha then alpha = sc end
@@ -487,20 +610,26 @@ local function ab(bs, d, alpha, beta, cnt, ply)
 	return best
 end
 
-function ME.search(bs, maxDepth, maxNodes, timeBudget)
+function ME.search(bs, maxDepth, maxNodes, timeBudget, seenFens)
 	local mv = bs and BU.genLegal(bs, false)
 	if not mv or #mv == 0 then return nil end
 	local bestM, bestS, doneDepth = mv[1].uci, -30000, 1
-	local deadline = os.clock() + (timeBudget or 1.05)
-	local nodeCap = maxNodes or 18000
-	for d = 1, (maxDepth or 4) do
+	local deadline = os.clock() + (timeBudget or (M.CFG and M.CFG.LOCAL_TIME_BUDGET) or 1.25)
+	local nodeCap = maxNodes or (M.CFG and M.CFG.LOCAL_MAX_NODES) or 28000
+	local targetD = maxDepth or (M.CFG and M.CFG.LOCAL_MAX_DEPTH) or 5
+
+	for d = 1, targetD do
 		ord(mv, bestM, 0)
 		local cnt = { n = 0, max = nodeCap, deadline = deadline, aborted = false }
 		local curBestM, curBestS = mv[1].uci, -30000
 		for _, m in ipairs(mv) do
 			local nb = BU.applyUci(bs, m.uci)
 			if nb then
-				local sc = -ab(nb, d - 1, -30000, -curBestS, cnt, 1)
+				local sc = -ab(nb, d - 1, -30000, -curBestS, cnt, 1, seenFens)
+				if M.CFG and M.CFG.ANTI_DRAW then
+					local isDraw = BU.isDrawRiskMove(bs, m.uci, seenFens)
+					if isDraw then sc -= 320 end
+				end
 				if cnt.aborted then break end
 				if sc > curBestS then curBestS = sc; curBestM = m.uci end
 			end
@@ -517,20 +646,20 @@ function ME.search(bs, maxDepth, maxNodes, timeBudget)
 	return {
 		best = bestM, pv = bestM, cp = cp,
 		eval = isM and (cp > 0 and "M+" or "M-") or string.format("%+.1f", cp),
-		isMate = isM, depth = doneDepth, source = "Sovereign GM",
+		isMate = isM, depth = doneDepth, source = "Omega Local",
 	}
 end
 
-function ME.predictThreat(bs, myUci)
+function ME.predictThreat(bs, myUci, seenFens)
 	if not bs or not myUci or #myUci < 4 then return nil end
 	local nb = BU.applyUci(bs, myUci)
 	if not nb then return nil end
-	local rep = ME.search(nb, 2, 3200, 0.22)
+	local rep = ME.search(nb, 2, 3600, 0.22, seenFens)
 	if not rep or not rep.best then return nil end
 	return { uci = rep.best, pretty = BU.pretty(nb, rep.best), cp = rep.cp, isMate = rep.isMate }
 end
 
-function ME.scanTrap(bs, uci)
+function ME.scanTrap(bs, uci, seenFens)
 	if not bs or not uci or #uci < 4 then return nil end
 	local nb, meta = BU.applyUci(bs, uci)
 	if not nb or not meta then return nil end
@@ -547,7 +676,7 @@ function ME.scanTrap(bs, uci)
 	for i = 1, math.min(#baits, 4) do
 		local bm = baits[i]
 		local ab2 = BU.applyUci(nb, bm.uci)
-		local rep = ab2 and ME.search(ab2, 2, 3200, 0.22)
+		local rep = ab2 and ME.search(ab2, 2, 3400, 0.20, seenFens)
 		if rep then
 			local adv = rep.cp * meta.side
 			if adv >= 2.2 or rep.isMate then
@@ -569,7 +698,7 @@ end
 
 M.Book = {
 	["rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -"] = { eco="A00", name="Posisi Awal", best="e2e4", eval="+0.3", cp=0.3, risk="Aman" },
-	["rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3"] = { eco="B00", name="King's Pawn", best="e7e5", eval="+0.3", cp=0.3, risk="Aman" },
+	["rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3"] = { eco="B00", name="King's Pawn", best="c7c5", eval="+0.2", cp=0.2, risk="Tajam" },
 	["rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq -"] = { eco="C40", name="King's Knight", best="b8c6", eval="+0.3", cp=0.3, risk="Aman" },
 	["r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq -"] = { eco="C50", name="Italian Game", best="f8c5", eval="+0.3", cp=0.3, risk="Aman" },
 	["r1bqkb1r/pppp1ppp/2n2n2/4p1N1/2B1P3/8/PPPP1PPP/RNBQK2R b KQkq -"] = { eco="C57", name="Fried Liver Setup", best="d7d5", eval="+0.7", cp=0.7, risk="Jebakan" },
@@ -583,6 +712,7 @@ M.Book = {
 	["rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq c3"] = { eco="D06", name="Queen's Gambit", best="e7e6", eval="+0.3", cp=0.3, risk="Aman" },
 	["rnbqkbnr/ppp1pppp/8/3p4/3P1B2/8/PPP1PPPP/RN1QKBNR b KQkq -"] = { eco="D02", name="London System", best="g8f6", eval="+0.2", cp=0.2, risk="Aman" },
 	["rnbqkbnr/ppp1pppp/8/3p4/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq e3"] = { eco="A06", name="ICBM Trap Setup", best="d5e4", eval="-0.6", cp=-0.6, risk="Jebakan" },
+	["rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq d3"] = { eco="A40", name="Queen's Pawn", best="g8f6", eval="+0.2", cp=0.2, risk="Tajam" },
 }
 function M.lookupBook(fen) return fen and M.Book[BU.normFen(fen)] or nil end
 
