@@ -437,6 +437,17 @@ local function resolveTargetDepth(sess, scan)
 	return d
 end
 
+local function resolveTimeBudget(sess)
+	local base = CFG.LOCAL_TIME_BUDGET or 2.2
+	if not CFG.CLOCK_AWARE then return base end
+	local clk = getClockSeconds(sess)
+	if clk == math.huge then return base end
+	if clk < 5 then return 0.12 end
+	if clk < CFG.PANIC_SECONDS then return math.min(base, 0.35) end
+	if clk < CFG.PRESSURE_SECONDS then return math.min(base, 0.90) end
+	return math.clamp(clk / 28, 0.45, base)
+end
+
 local function tryAutoPlay(sess, uci)
 	local appRef, engRef = M.App or App, M.Engine or Engine
 	if not M.Active or not sess or sess.over or not sess.engine or appRef.session ~= sess then return false end
@@ -608,12 +619,15 @@ task.spawn(function()
 			if fen == St.locked or fen == St.fen then return end
 
 			St.fen = fen; St.gen += 1; local g = St.gen
-			lblStatus.Text = "Analisis D" .. targetDepth .. " (" .. string.format("%.1fs", CFG.LOCAL_TIME_BUDGET) .. ")..."
-			local res = St.cache[fen] or M.analyzePosition(fen, targetDepth, bs)
+			local timeBudget = resolveTimeBudget(sess)
+			local clk = getClockSeconds(sess)
+			lblStatus.Text = "Analisis D" .. targetDepth .. " (" .. string.format("%.2fs", timeBudget) .. ")..."
+			local res = St.cache[fen] or M.analyzePosition(fen, targetDepth, bs, nil, timeBudget)
 			if not alive or not M.Active or g ~= St.gen or not res then return end
 
 			local trapInfo = CFG.AUTO_TRAP_SCAN and M.MiniEngine.scanTrap(bs, res.best) or nil
-			local threat = M.MiniEngine.predictThreat(bs, res.best)
+			local threat = (clk > CFG.PRESSURE_SECONDS) and M.MiniEngine.predictThreat(bs, res.best) or nil
+
 			local badge, myM = M.classifyHint(bs, res.best, res.cp, res.isMate, nil, trapInfo)
 
 			St.cache[fen], St.locked, St.lastBest = res, fen, res.best
@@ -633,7 +647,8 @@ task.spawn(function()
 			if CFG.AUTOPLAY and St.autoFen ~= fen then
 				St.autoFen = fen
 				local targetMove, targetFen = res.best, fen
-				task.delay(CFG.AUTOPLAY_PROFILE == "INSTANT" and 0.08 or 0.25, function()
+				local delay = (clk < CFG.PANIC_SECONDS or CFG.AUTOPLAY_PROFILE == "INSTANT") and 0.03 or 0.18
+                                task.delay(delay, function()
 					if alive and M.Active and CFG.AUTOPLAY and Ad.getFen(sess) == targetFen and Ad.isMyTurn(sess) then
 						tryAutoPlay(sess, targetMove)
 					end
