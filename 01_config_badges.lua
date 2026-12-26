@@ -1,4 +1,4 @@
--- 01_config_badges.lua (v21.0 OMEGA: Services, Config, Theme, Badges, Auto-Hook)
+-- 01_config_badges.lua (v22.0 APEX-AUTO: Services, Config, Autoplay, Theme, Badges, Auto-Hook)
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local M = env.RoChessMod or {}
 env.RoChessMod = M
@@ -21,10 +21,10 @@ M.Services = {
 }
 M.PlayerGui = PlayerGui
 
-local SETTINGS_FILE = "RoChess_v21_Omega_Settings.json"
+local SETTINGS_FILE = "RoChess_v22_Apex_Settings.json"
 
 M.CFG = {
-	VERSION = "v21.0 OMEGA",
+	VERSION = "v22.0 APEX",
 	HINTS_ENABLED = true,
 	SHOW_BADGES = true,
 	SHOW_SQUARE_HIGHLIGHTS = true,
@@ -33,7 +33,10 @@ M.CFG = {
 	SHOW_FATAL_GAPS = true,
 	AUTO_TRAP_SCAN = true,
 	ANTI_DRAW = true,
-	CONTEMPT = 55, -- centipawn bias anti-draw
+	CONTEMPT = 55,
+	AUTOPLAY = false,
+	AUTOPLAY_DELAY = 0.35, -- jeda detik sebelum eksekusi otomatis
+	AUTOPLAY_KEY = Enum.KeyCode.F6,
 	USE_LICHESS_FALLBACK = true,
 	USE_LOCAL_ENGINE = true,
 	STOCKFISH_DEPTH = 15,
@@ -65,6 +68,7 @@ M.CFG = {
 		PURPLE = Color3.fromRGB(152, 98, 232),
 		DANGER = Color3.fromRGB(248, 92, 92),
 		SPECTATE = Color3.fromRGB(64, 152, 238),
+		AUTO_ON = Color3.fromRGB(232, 146, 42),
 	},
 }
 
@@ -94,6 +98,8 @@ M.saveSettings = function()
 			SHOW_FATAL_GAPS = M.CFG.SHOW_FATAL_GAPS,
 			ANTI_DRAW = M.CFG.ANTI_DRAW,
 			CONTEMPT = M.CFG.CONTEMPT,
+			AUTOPLAY = M.CFG.AUTOPLAY,
+			AUTOPLAY_DELAY = M.CFG.AUTOPLAY_DELAY,
 			STOCKFISH_DEPTH = M.CFG.STOCKFISH_DEPTH,
 			SYMBOL_MODE = M.CFG.SYMBOL_MODE,
 			SOUND_ENABLED = M.CFG.SOUND_ENABLED,
