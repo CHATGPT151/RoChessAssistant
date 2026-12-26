@@ -1,10 +1,9 @@
--- 05_guardian_backup.lua (v28.0: Integrity Guard + Auto-Rehook + Auto-Backup)
+-- 05_guardian_backup.lua (v29.1 PURE-PURGE: Integrity Guard + Clean Stop)
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local M = assert(env.RoChessMod, "Load 01, 02, 03 & 04 terlebih dahulu")
 local Http = M.Services.HttpService
 local PG = M.PlayerGui
 
-local BACKUP_CFG_FILE = "RoChess_v28_Backup_CFG.json"
 local G = { alive = true, startedAt = os.time(), checks = 0, repairs = 0, backups = 0, lastIssues = {} }
 M.Guardian = G
 
@@ -13,6 +12,7 @@ local REQUIRED = {
 }
 
 local function checkIntegrity()
+	if not M.Active then return end
 	local issues = {}
 	for _, key in ipairs(REQUIRED) do
 		if M[key] == nil then issues[#issues + 1] = "Hilang: " .. key end
@@ -28,34 +28,36 @@ local function checkIntegrity()
 end
 
 local function backupSnapshot()
-	if not M.CFG then return end
+	if not M.Active or not M.CFG then return end
 	local snap = {
 		version = M.CFG.VERSION,
 		theme = M.CFG.THEME_NAME,
 		depth = M.CFG.STOCKFISH_DEPTH,
-		antiDraw = M.CFG.ANTI_DRAW,
-		contempt = M.CFG.CONTEMPT,
+		timeBudget = M.CFG.LOCAL_TIME_BUDGET,
 		autoplay = M.CFG.AUTOPLAY,
 		savedAt = os.time(),
 	}
 	env.__RoChessBackupCFG = snap
 	if type(writefile) == "function" then
-		pcall(function() writefile(BACKUP_CFG_FILE, Http:JSONEncode(snap)) end)
+		pcall(function() writefile(M.BACKUP_CFG_FILE, Http:JSONEncode(snap)) end)
 	end
 	G.backups += 1
 end
 
 function G.getReport()
 	return string.format(
-		"[RoChess v28.0] Up=%ds | Checks=%d | Repairs=%d | Issues=%d | API=%s",
+		"[RoChess v29.1] Up=%ds | Checks=%d | Repairs=%d | Issues=%d | API=%s",
 		os.time() - G.startedAt, G.checks, G.repairs, #G.lastIssues, tostring(M.ApiHealth and M.ApiHealth.lastSource or "-")
 	)
 end
 
-function G.stop() G.alive = false end
+function G.stop()
+	G.alive = false
+	G.lastIssues = {}
+end
 
 task.spawn(function()
-	while G.alive do
+	while G.alive and M.Active do
 		pcall(function()
 			G.checks += 1
 			checkIntegrity()
@@ -71,6 +73,6 @@ task.spawn(function()
 	end
 end)
 
-print("[RoChess v28.0] 05_guardian_backup aktif")
+print("[RoChess v29.1] 05_guardian_backup aktif")
 print(G.getReport())
 return M
