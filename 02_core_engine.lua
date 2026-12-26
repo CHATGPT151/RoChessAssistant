@@ -1,4 +1,4 @@
--- 02_core_engine.lua (v28.0: 100% Native RoChess API + Upgraded PVS/Aspiration/NMP/LMR/Anti-Draw)
+-- 02_core_engine.lua (v29.0 PURE-STRENGTH: 100% Native RoChess API + Objective Eval + High-Depth PVS/TT/NMP/LMR)
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local M = assert(env.RoChessMod, "Load 01_config_badges.lua terlebih dahulu")
 local CFG = M.CFG
@@ -8,7 +8,7 @@ local Engine = M.Engine
 local Bot = M.Bot
 
 local abs, max, min, clock, floor = math.abs, math.max, math.min, os.clock, math.floor
-local PIECE_VAL = { 100, 325, 340, 505, 980, 20000 }
+local PIECE_VAL = { 100, 320, 335, 500, 950, 20000 }
 
 local function getMoveAccessors()
 	local e = M.Engine or Engine
@@ -16,54 +16,17 @@ local function getMoveAccessors()
 	return e.moveFrom, e.moveTo, e.movePromo, e.moveFlag
 end
 
-local function evalPos(pos, rootSide)
+-- Evaluasi murni objektif dari Bot.evaluate bawaan game (tanpa distorsi agresif)
+local function evalPos(pos)
 	local bMod = M.Bot or Bot
-	local score = (bMod and type(bMod.evaluate) == "function") and bMod.evaluate(pos) or 0
-	local b = pos.board
-	local s = pos.side
-	local myK = pos.kingSq and pos.kingSq[s]
-	local enK = pos.kingSq and pos.kingSq[-s]
-	local myKr, myKc, enKr, enKc
-	if myK then myKr, myKc = floor((myK - 1) / 8), (myK - 1) % 8 end
-	if enK then enKr, enKc = floor((enK - 1) / 8), (enK - 1) % 8 end
-
-	local aggBonus, safetyAdj = 0, 0
-	for sq = 1, 64 do
-		local pc = b[sq]
-		if pc and pc ~= 0 then
-			local ps = (pc > 0) and 1 or -1
-			local pk = abs(pc)
-			if pk ~= 6 then
-				local v = PIECE_VAL[pk] or 0
-				local r, c = floor((sq - 1) / 8), (sq - 1) % 8
-				if pos:isAttacked(sq, -ps) and not pos:isAttacked(sq, ps) then
-					if ps == s then safetyAdj -= floor(v * 0.14)
-					else aggBonus += floor(v * 0.24) end
-				end
-				if pk >= 2 and pk <= 5 then
-					if ps == s and enKr then
-						aggBonus += (14 - (abs(r - enKr) + abs(c - enKc))) * ((pk == 5 and 5) or (pk == 4 and 3) or 2)
-					elseif ps == -s and myKr then
-						safetyAdj -= (14 - (abs(r - myKr) + abs(c - myKc))) * ((pk == 5 and 5) or (pk == 4 and 3) or 2)
-					end
-				end
-			end
-		end
+	if bMod and type(bMod.evaluate) == "function" then
+		return bMod.evaluate(pos)
 	end
-
-	local contempt = (CFG.ANTI_DRAW == false) and 0 or (CFG.CONTEMPT or 65)
-	local bias = rootSide and ((s == rootSide) and contempt or -contempt) or contempt
-	return score + aggBonus + safetyAdj + bias
+	return 0
 end
 
 local function isDraw(pos)
 	return pos.halfmove >= 100 or pos:repetitionCount() >= 3 or pos:insufficientMaterial()
-end
-
-local function drawScoreFor(pos, rootSide)
-	if CFG.ANTI_DRAW == false then return 0 end
-	local pen = CFG.DRAW_PENALTY or 120
-	return (pos.side == rootSide) and -pen or pen
 end
 
 local function hasNonPawnMaterial(pos)
@@ -86,10 +49,10 @@ local function runNativeSearch(pos, opts)
 	if not (mFrom and mTo and mPromo and mFlag) then return nil end
 
 	local startTime = clock()
-	local seconds   = math.clamp(opts.seconds or 2.5, 0.05, 45)
-	local maxDepth  = math.clamp(floor(opts.depth or 18), 1, 32)
+	local seconds   = math.clamp(opts.seconds or 4.0, 0.05, 45)
+	local maxDepth  = math.clamp(floor(opts.depth or 20), 1, 32)
 	local maxLines  = math.clamp(floor(opts.lines or 1), 1, 3)
-	local slice     = math.clamp(opts.slice or CFG.LOCAL_SLICE or 0.007, 0.002, 0.014)
+	local slice     = math.clamp(opts.slice or CFG.LOCAL_SLICE or 0.009, 0.002, 0.015)
 	local cancelled = opts.cancelled or function() return false end
 	local progress  = opts.progress
 
@@ -108,12 +71,18 @@ local function runNativeSearch(pos, opts)
 			local cap = abs(pos.board[mTo(mv)])
 			if mFlag(mv) == e.F_EP then cap = e.PAWN end
 			local promo = mPromo(mv)
-			if mv == ttMove then scores[i] = 1000000
-			elseif promo ~= 0 then scores[i] = 900000 + (PIECE_VAL[promo] or 0) + (PIECE_VAL[cap] or 0)
+			if mv == ttMove then
+				scores[i] = 1000000
+			elseif promo ~= 0 then
+				scores[i] = 900000 + (PIECE_VAL[promo] or 0) + (PIECE_VAL[cap] or 0)
 			elseif cap == 0 then
-				if mv == killers1[ply] then scores[i] = 15000
-				elseif mv == killers2[ply] then scores[i] = 14000
-				else scores[i] = history[mv * side] or 0 end
+				if mv == killers1[ply] then
+					scores[i] = 15000
+				elseif mv == killers2[ply] then
+					scores[i] = 14000
+				else
+					scores[i] = history[mv * side] or 0
+				end
 			else
 				local att = abs(pos.board[mFrom(mv)])
 				scores[i] = 20000 + (PIECE_VAL[cap] or 0) * 16 - (PIECE_VAL[att] or 0)
@@ -132,9 +101,10 @@ local function runNativeSearch(pos, opts)
 		return moves[idx]
 	end
 
+	-- Cek waktu & yield setiap 128 node untuk mendongkrak NPS & kedalaman
 	local function checkTime()
 		nodes += 1
-		if nodes % 32 ~= 0 then return not aborted end
+		if nodes % 128 ~= 0 then return not aborted end
 		local now = clock()
 		if (now - lastYield) >= slice and now < deadline then
 			task.wait()
@@ -163,14 +133,14 @@ local function runNativeSearch(pos, opts)
 				pos:undoMove()
 				if ok then break end
 			end
-			if not ok then return drawScoreFor(pos, rootSide) end
+			if not ok then return 0 end
 		end
 
-		if isDraw(pos) then return drawScoreFor(pos, rootSide) end
-		if ply >= 80 then return evalPos(pos, rootSide) end
+		if isDraw(pos) then return 0 end
+		if ply >= 80 then return evalPos(pos) end
 
 		if not inChk then
-			local stand = evalPos(pos, rootSide)
+			local stand = evalPos(pos)
 			if stand >= beta then return stand end
 			alpha = max(alpha, stand)
 			if qDepth <= 0 then return alpha end
@@ -202,8 +172,8 @@ local function runNativeSearch(pos, opts)
 
 	local function negamax(depth, alpha, beta, ply, allowNull)
 		local inChk = pos:inCheck()
-		if inChk and ply < 64 then depth += 1 end
-		if depth <= 0 then return quiescence(alpha, beta, ply, 12) end
+		if inChk and ply < 48 then depth += 1 end
+		if depth <= 0 then return quiescence(alpha, beta, ply, 10) end
 		if not checkTime() then return 0 end
 
 		local h1, h2, half = pos.h1, pos.h2, pos.halfmove
@@ -222,12 +192,13 @@ local function runNativeSearch(pos, opts)
 		end
 
 		local moves = pos:legalMoves()
-		if #moves == 0 then return inChk and (-30000 + ply) or drawScoreFor(pos, rootSide) end
-		if half >= 100 or rep >= 3 or pos:insufficientMaterial() then return drawScoreFor(pos, rootSide) end
+		if #moves == 0 then return inChk and (-30000 + ply) or 0 end
+		if half >= 100 or rep >= 3 or pos:insufficientMaterial() then return 0 end
 
+		-- Null-Move Pruning (NMP) konservatif untuk menghindari zugzwang di endgame
 		if allowNull and not inChk and depth >= 3 and ply > 0 and hasNonPawnMaterial(pos) then
 			if type(pos.makeNullMove) == "function" and type(pos.undoNullMove) == "function" then
-				local R = (depth >= 6) and 3 or 2
+				local R = (depth >= 7) and 3 or 2
 				pos:makeNullMove()
 				local nSc = -negamax(depth - 1 - R, -beta, -beta + 1, ply + 1, false)
 				pos:undoNullMove()
@@ -248,10 +219,10 @@ local function runNativeSearch(pos, opts)
 				sc = -negamax(depth - 1, -beta, -alpha, ply + 1, true)
 			else
 				local givesChk = pos:inCheck()
-				local canReduce = (depth >= 3 and i >= 4 and quiet and not inChk and not givesChk
+				local canReduce = (depth >= 3 and i >= 5 and quiet and not inChk and not givesChk
 					and mv ~= killers1[ply] and mv ~= killers2[ply] and beta == alpha + 1)
 				if canReduce then
-					local red = (i >= 12 and depth >= 5) and 2 or 1
+					local red = (i >= 14 and depth >= 6) and 2 or 1
 					sc = -negamax(depth - 1 - red, -alpha - 1, -alpha, ply + 1, true)
 				end
 				if not aborted and (sc == nil or sc > alpha) then
@@ -270,7 +241,7 @@ local function runNativeSearch(pos, opts)
 				if quiet then
 					if killers1[ply] ~= mv then killers2[ply], killers1[ply] = killers1[ply], mv end
 					local hk = mv * pos.side
-					history[hk] = min(12000, (history[hk] or 0) + depth * depth)
+					history[hk] = min(16000, (history[hk] or 0) + depth * depth)
 				end
 				break
 			end
@@ -299,7 +270,7 @@ local function runNativeSearch(pos, opts)
 	local bestMove, bestEval = rootMoves[1], -32000
 	for _, mv in ipairs(rootMoves) do
 		pos:makeMove(mv)
-		local sc = -evalPos(pos, rootSide)
+		local sc = -evalPos(pos)
 		pos:undoMove()
 		if sc > bestEval then bestEval, bestMove = sc, mv end
 	end
@@ -311,7 +282,7 @@ local function runNativeSearch(pos, opts)
 		if clock() >= deadline or cancelled() then break end
 		local scores = scoreMoves(rootMoves, bestMove, 0)
 		local top = {}
-		local win = 45
+		local win = 40
 		local aspAlpha = (pvCount == 1 and d >= 4) and (lastScore - win) or -32000
 		local aspBeta  = (pvCount == 1 and d >= 4) and (lastScore + win) or 32000
 
@@ -433,13 +404,13 @@ end
 local ME = {}
 M.MiniEngine = ME
 function ME.clearTables() end
-function ME.evaluate(pos) return pos and evalPos(pos, pos.side) or 0 end
+function ME.evaluate(pos) return pos and evalPos(pos) or 0 end
 
 function ME.search(pos, maxDepth, timeBudget)
 	if not pos then return nil end
 	local r = runNativeSearch(pos, {
-		depth = maxDepth or CFG.LOCAL_MAX_DEPTH or 18,
-		seconds = timeBudget or CFG.LOCAL_TIME_BUDGET or 2.8,
+		depth = maxDepth or CFG.LOCAL_MAX_DEPTH or 20,
+		seconds = timeBudget or CFG.LOCAL_TIME_BUDGET or 4.0,
 		lines = 1,
 	})
 	if not r or not r.best then return nil end
@@ -449,7 +420,7 @@ function ME.search(pos, maxDepth, timeBudget)
 		isMate = abs(r.score or 0) > 29000,
 		depth = r.depth,
 		nodes = r.nodes,
-		source = "APEX-NATIVE",
+		source = "PURE-NATIVE",
 	}
 end
 
@@ -465,7 +436,7 @@ function ME.scanTrap(pos, myUci)
 	local nb = BU.applyMove(pos, myUci)
 	if not nb then return nil end
 	if BU.isCheckmate(nb) then return { kind = "MATE", note = "Skakmat paksa!" } end
-	if nb:inCheck() then return { kind = "CHECK", note = "Tekanan skak aktif!" } end
+	if nb:inCheck() then return { kind = "CHECK", note = "Memberi skak." } end
 	local scan = M.scanBoard(nb)
 	local enemyHang = (nb.side == 1) and scan.hangW or scan.hangB
 	if enemyHang and #enemyHang > 0 and enemyHang[1].val >= 300 then
@@ -500,5 +471,5 @@ function Ad.isMyTurn(sess)
 	return ok and (res == true)
 end
 
-print("[RoChess v28.0] 02_core_engine aktif (Native API)")
+print("[RoChess v29.0] 02_core_engine aktif (PURE-STRENGTH Objective Eval)")
 return M
