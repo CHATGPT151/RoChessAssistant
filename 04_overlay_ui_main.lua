@@ -1,4 +1,4 @@
--- 04_overlay_ui_main.lua (v22.0 APEX-AUTO: Overlay + Live Eval Bar + Autoplay ON/OFF + Fixed Accuracy/Elo)
+-- 04_overlay_ui_main.lua (v22.0 APEX-AUTO: Overlay + Live Eval Bar + Official Autoplay ON/OFF + Fixed Accuracy/Elo)
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local M = assert(env.RoChessMod, "Load 01, 02 & 03 terlebih dahulu")
 local S, CFG, App, Engine = M.Services, M.CFG, M.App, M.Engine
@@ -291,7 +291,7 @@ function Overlay.clearAll()
 end
 
 -- ============================================================================
--- UI v22.0 APEX-AUTO (+ EVAL BAR + AUTOPLAY ON/OFF + FIXED ACCURACY/ELO)
+-- UI v22.0 APEX-AUTO (+ EVAL BAR + OFFICIAL AUTOPLAY ON/OFF + FIXED ACCURACY/ELO)
 -- ============================================================================
 local uiGui = Instance.new("ScreenGui")
 uiGui.Name = "RoChessV22ApexUI"
@@ -371,7 +371,7 @@ local bGap  = mkBtn(body, UDim2.fromOffset(48, 24), UDim2.fromOffset(182, 162),"
 local bSym  = mkBtn(body, UDim2.fromOffset(36, 24), UDim2.fromOffset(234, 162),"UNI", CFG.THEME.CARD_ALT, CFG.THEME.TEXT)
 local bScan = mkBtn(body, UDim2.fromOffset(26, 24), UDim2.fromOffset(274, 162),"↻", CFG.THEME.SPECTATE)
 
--- Baris tombol 2 (sudah dirapikan dengan tombol Auto: ON/OFF)
+-- Baris tombol 2
 local bDm   = mkBtn(body, UDim2.fromOffset(28, 22), UDim2.fromOffset(6, 192),  "D-", CFG.THEME.CARD_ALT, CFG.THEME.TEXT)
 local bDp   = mkBtn(body, UDim2.fromOffset(28, 22), UDim2.fromOffset(38, 192), "D+", CFG.THEME.CARD_ALT, CFG.THEME.TEXT)
 local bBdg  = mkBtn(body, UDim2.fromOffset(50, 22), UDim2.fromOffset(70, 192), "Badge", CFG.THEME.TEAL)
@@ -432,31 +432,45 @@ local function avg(t, fallback)
 	local s = 0; for i = 1, #t do s += t[i] end; return s / #t
 end
 
+local PROMO_CODE = { q = 5, r = 4, b = 3, n = 2 }
+
+local function isLivePlayableSession(sess)
+	if not sess or sess.over or not sess.engine then return false end
+	if sess.kind ~= "bot" and sess.kind ~= "online" then return false end
+	if sess.myColor ~= Engine.WHITE and sess.myColor ~= Engine.BLACK then return false end
+	if type(sess.ucis) ~= "table" or sess.viewPly ~= #sess.ucis then return false end
+	return true
+end
+
 local function tryAutoPlay(sess, uci)
-	if not sess or type(uci) ~= "string" or #uci < 4 then return false end
-	local fromAlg, toAlg = uci:sub(1, 2), uci:sub(3, 4)
-	local promo = (#uci >= 5) and uci:sub(5, 5):lower() or nil
+	if not isLivePlayableSession(sess) then return false, "bukan sesi aktif" end
+	if App.session ~= sess then return false, "sesi berubah" end
+	if type(sess.isMyTurn) == "function" and not sess:isMyTurn() then return false, "bukan giliranmu" end
+	if type(uci) ~= "string" or #uci < 4 then return false, "uci tidak valid" end
 
-	local function attempt(fn)
-		local ok, res = pcall(fn)
-		return ok and res ~= false
-	end
-
-	for _, method in ipairs({ "makeMove", "playMove", "submitMove", "move" }) do
-		if type(sess[method]) == "function" then
-			if attempt(function() return sess[method](sess, uci) end) then return true end
-			if attempt(function() return sess[method](sess, fromAlg, toAlg, promo) end) then return true end
+	-- Pastikan langkah legal di engine internal game
+	if type(sess.engine.moveFromUci) == "function" then
+		local okLeg, mv = pcall(function() return sess.engine:moveFromUci(uci) end)
+		if not okLeg or not mv or mv == 0 then
+			return false, "langkah ilegal di game"
 		end
 	end
-	if App.board then
-		for _, method in ipairs({ "makeMove", "onMove", "playMove" }) do
-			if type(App.board[method]) == "function" then
-				if attempt(function() return App.board[method](App.board, fromAlg, toAlg, promo) end) then return true end
-				if attempt(function() return App.board[method](App.board, uci) end) then return true end
+
+	-- Eksekusi resmi RoChess: App.onBoardMove(fromIdx64, toIdx64, promoCode, false)
+	if type(App.onBoardMove) == "function" and type(Engine.algToIndex64) == "function" then
+		local fromIdx = Engine.algToIndex64(uci:sub(1, 2))
+		local toIdx = Engine.algToIndex64(uci:sub(3, 4))
+		local promo = (#uci >= 5) and (PROMO_CODE[uci:sub(5, 5):lower()] or 0) or 0
+		if fromIdx ~= nil and toIdx ~= nil then
+			local ok, res = pcall(App.onBoardMove, fromIdx, toIdx, promo, false)
+			if ok and res == true then
+				return true, "ok"
 			end
+			return false, "ditolak game"
 		end
 	end
-	return false
+
+	return false, "onBoardMove tidak ditemukan"
 end
 
 local function toggleAutoplay()
@@ -703,8 +717,11 @@ task.spawn(function()
 					if App.session ~= sess or sess.over then return end
 					if Ad.getFen(sess) ~= targetFen then return end
 					if not Ad.isMyTurn(sess, targetFen) then return end
-					local played = tryAutoPlay(sess, targetMove)
-					lblStatus.Text = played and ("Autoplay: " .. BU.pretty(bs, targetMove)) or "Autoplay: method game tidak cocok"
+
+					local played, reason = tryAutoPlay(sess, targetMove)
+					lblStatus.Text = played
+						and ("Autoplay: " .. BU.pretty(bs, targetMove))
+						or ("Autoplay gagal: " .. tostring(reason))
 				end)
 			end
 		end)
