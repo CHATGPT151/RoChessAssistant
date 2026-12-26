@@ -20,11 +20,11 @@ M.Analytics = {
 	end,
 }
 
-function M.analyzePosition(fen, targetDepth, bs, _seenFens)
+function M.analyzePosition(fen, targetDepth, bs, _seenFens, timeBudget)
 	if not M.Active then return nil end
 	local pos = bs or BU.parseFen(fen)
 	if not pos then return nil end
-	local budget = math.clamp(CFG.LOCAL_TIME_BUDGET or 5.5, 0.5, 12.0)
+	local budget = math.clamp(timeBudget or CFG.LOCAL_TIME_BUDGET or 2.2, 0.08, 12.0)
 	local res = ME.search(pos, targetDepth or CFG.STOCKFISH_DEPTH or 20, budget)
 	if res then
 		M.ApiHealth.lastSource = res.source or "PURE-NATIVE"
