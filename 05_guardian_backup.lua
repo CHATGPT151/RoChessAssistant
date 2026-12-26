@@ -1,11 +1,11 @@
--- 05_guardian_backup.lua (v21.0 OMEGA: Integrity Guard + Auto-Backup + Watchdog + Anti-Draw Stats)
+-- 05_guardian_backup.lua (v22.0 APEX-AUTO: Integrity Guard + Auto-Backup + Watchdog + Autoplay Stats)
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local M = assert(env.RoChessMod, "Load 01, 02, 03 & 04 terlebih dahulu")
 local Http = M.Services.HttpService
 local PG = M.PlayerGui
 
-local BACKUP_CFG_FILE  = "RoChess_v21_Backup_CFG.json"
-local BACKUP_GAME_FILE = "RoChess_v21_Backup_Session.json"
+local BACKUP_CFG_FILE  = "RoChess_v22_Backup_CFG.json"
+local BACKUP_GAME_FILE = "RoChess_v22_Backup_Session.json"
 
 local G = {
 	alive = true,
@@ -39,6 +39,8 @@ local function checkIntegrity()
 	end
 	if M.CFG then
 		if M.CFG.ANTI_DRAW == nil then M.CFG.ANTI_DRAW = true; G.repairs += 1 end
+		if M.CFG.AUTOPLAY == nil then M.CFG.AUTOPLAY = false; G.repairs += 1 end
+		if type(M.CFG.AUTOPLAY_DELAY) ~= "number" then M.CFG.AUTOPLAY_DELAY = 0.35; G.repairs += 1 end
 		if type(M.CFG.CONTEMPT) ~= "number" then M.CFG.CONTEMPT = 55; G.repairs += 1 end
 		if M.CFG.SHOW_FATAL_GAPS == nil then M.CFG.SHOW_FATAL_GAPS = true; G.repairs += 1 end
 		if type(M.CFG.STOCKFISH_DEPTH) ~= "number" then M.CFG.STOCKFISH_DEPTH = 15; G.repairs += 1 end
@@ -53,10 +55,12 @@ end
 local function backupSnapshot()
 	local st = M.State
 	local cfgSnap = {
-		version = M.CFG and M.CFG.VERSION or "v21.0 OMEGA",
+		version = M.CFG and M.CFG.VERSION or "v22.0 APEX",
 		depth = M.CFG and M.CFG.STOCKFISH_DEPTH or 15,
 		antiDraw = M.CFG and M.CFG.ANTI_DRAW,
 		contempt = M.CFG and M.CFG.CONTEMPT or 55,
+		autoplay = M.CFG and M.CFG.AUTOPLAY or false,
+		autoplayDelay = M.CFG and M.CFG.AUTOPLAY_DELAY or 0.35,
 		hints = M.CFG and M.CFG.HINTS_ENABLED,
 		badges = M.CFG and M.CFG.SHOW_BADGES,
 		squares = M.CFG and M.CFG.SHOW_SQUARE_HIGHLIGHTS,
@@ -96,6 +100,8 @@ function G.restoreConfig()
 	if type(snap) ~= "table" or not M.CFG then return false end
 	if type(snap.depth) == "number" then M.CFG.STOCKFISH_DEPTH = snap.depth end
 	if type(snap.antiDraw) == "boolean" then M.CFG.ANTI_DRAW = snap.antiDraw end
+	if type(snap.autoplay) == "boolean" then M.CFG.AUTOPLAY = snap.autoplay end
+	if type(snap.autoplayDelay) == "number" then M.CFG.AUTOPLAY_DELAY = snap.autoplayDelay end
 	if type(snap.contempt) == "number" then M.CFG.CONTEMPT = snap.contempt end
 	if type(snap.hints) == "boolean" then M.CFG.HINTS_ENABLED = snap.hints end
 	if type(snap.badges) == "boolean" then M.CFG.SHOW_BADGES = snap.badges end
@@ -108,9 +114,10 @@ end
 
 function G.getReport()
 	local ah = M.ApiHealth or {}
+	local ap = (M.CFG and M.CFG.AUTOPLAY) and "ON" or "OFF"
 	return string.format(
-		"[RoChess OMEGA v21.0] Uptime=%ds | Checks=%d | Repairs=%d | Backups=%d | DrawsAvoided=%d | Issues=%d | API=%s (SF=%d LC=%d CDB=%d)",
-		os.time() - G.startedAt, G.checks, G.repairs, G.backups, G.drawsAvoided, #G.lastIssues,
+		"[RoChess APEX v22.0] Uptime=%ds | AutoPlay=%s | Checks=%d | Repairs=%d | Backups=%d | DrawsAvoided=%d | Issues=%d | API=%s (SF=%d LC=%d CDB=%d)",
+		os.time() - G.startedAt, ap, G.checks, G.repairs, G.backups, G.drawsAvoided, #G.lastIssues,
 		tostring(ah.lastSource or "-"), ah.sfFail or 0, ah.lcFail or 0, ah.cdbFail or 0
 	)
 end
@@ -133,7 +140,7 @@ task.spawn(function()
 				G.repairs += 1
 			end
 			if M.State and M.State.lastBeat and (os.clock() - M.State.lastBeat) > 12 then
-				warn("[RoChess OMEGA Guardian] Loop utama lambat/terhenti, memicu backup darurat.")
+				warn("[RoChess APEX Guardian] Loop utama lambat/terhenti, memicu backup darurat.")
 			end
 			backupSnapshot()
 		end)
@@ -141,6 +148,6 @@ task.spawn(function()
 	end
 end)
 
-print("[RoChess v21.0 OMEGA] Aktif | 5/5 Modul + Anti-Draw + Guardian")
+print("[RoChess v22.0 APEX-AUTO] Aktif | 5/5 Modul + Autoplay ON/OFF + Guardian")
 print(G.getReport())
 return M
