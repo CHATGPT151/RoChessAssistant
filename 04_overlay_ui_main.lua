@@ -1,4 +1,4 @@
--- 04_overlay_ui_main.lua (v21.0 OMEGA: Overlay + Live Eval Bar + Anti-Draw + Elo & Accuracy + Threat/Gap Radar)
+-- 04_overlay_ui_main.lua (v22.0 APEX-AUTO: Overlay + Live Eval Bar + Autoplay ON/OFF + Fixed Accuracy/Elo)
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local M = assert(env.RoChessMod, "Load 01, 02 & 03 terlebih dahulu")
 local S, CFG, App, Engine = M.Services, M.CFG, M.App, M.Engine
@@ -18,7 +18,7 @@ local Overlay = { gui = nil, badges = {}, highlights = {}, rings = {}, gaps = {}
 M.Overlay = Overlay
 
 Overlay.gui = Instance.new("ScreenGui")
-Overlay.gui.Name = "RoChessV21OmegaOverlay"
+Overlay.gui.Name = "RoChessV22ApexOverlay"
 Overlay.gui.ResetOnSpawn = false
 Overlay.gui.IgnoreGuiInset = true
 Overlay.gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
@@ -291,10 +291,10 @@ function Overlay.clearAll()
 end
 
 -- ============================================================================
--- UI v21.0 OMEGA (+ EVAL BAR + ANTI-DRAW + LIVE ELO & ACCURACY)
+-- UI v22.0 APEX-AUTO (+ EVAL BAR + AUTOPLAY ON/OFF + FIXED ACCURACY/ELO)
 -- ============================================================================
 local uiGui = Instance.new("ScreenGui")
-uiGui.Name = "RoChessV21OmegaUI"
+uiGui.Name = "RoChessV22ApexUI"
 uiGui.ResetOnSpawn = false
 uiGui.IgnoreGuiInset = true
 uiGui.DisplayOrder = 20
@@ -302,7 +302,7 @@ uiGui.Parent = M.PlayerGui
 M.UIGui = uiGui
 
 local main = Instance.new("Frame", uiGui)
-main.Size = UDim2.fromOffset(324, 272)
+main.Size = UDim2.fromOffset(324, 274)
 main.Position = UDim2.new(0.014, 0, 0.22, 0)
 main.BackgroundColor3 = CFG.THEME.BG
 main.BorderSizePixel = 0
@@ -347,7 +347,7 @@ local function mkBtn(parent, sz, pos, txt, bg, tc)
 	return b
 end
 
-local lblTitle  = mkLbl(hdr, UDim2.new(1, -58, 1, 0), UDim2.fromOffset(10, 0), "OMEGA v21.0 • STANDBY", CFG.THEME.ACCENT, true, 10)
+local lblTitle  = mkLbl(hdr, UDim2.new(1, -58, 1, 0), UDim2.fromOffset(10, 0), "APEX v22.0 • STANDBY", CFG.THEME.ACCENT, true, 10)
 local btnClose  = mkBtn(hdr, UDim2.fromOffset(22, 20), UDim2.new(1, -26, 0.5, -10), "×", Color3.fromRGB(182, 56, 56))
 local btnMin    = mkBtn(hdr, UDim2.fromOffset(22, 20), UDim2.new(1, -51, 0.5, -10), "_", CFG.THEME.CARD, CFG.THEME.TEXT)
 
@@ -361,8 +361,9 @@ local lblThreat = mkLbl(body, UDim2.new(1, -12, 0, 16), UDim2.fromOffset(6, 62),
 local lblOpp    = mkLbl(body, UDim2.new(1, -12, 0, 20), UDim2.fromOffset(6, 82),  "Lawan: -", CFG.THEME.AMBER, true, 11)
 local lblGaps   = mkLbl(body, UDim2.new(1, -12, 0, 16), UDim2.fromOffset(6, 102), "Celah Fatal: Aman", Color3.fromRGB(86, 224, 232), false, 9)
 local lblEval   = mkLbl(body, UDim2.new(1, -12, 0, 18), UDim2.fromOffset(6, 122), "Eval: 0.0 • Win: 50% • Mat: =", CFG.THEME.TEAL, true, 10)
-local lblAcc    = mkLbl(body, UDim2.new(1, -12, 0, 16), UDim2.fromOffset(6, 140), "Akurasi: 100% | Est. Elo: ~2400", CFG.THEME.MUTED, false, 9)
+local lblAcc    = mkLbl(body, UDim2.new(1, -12, 0, 16), UDim2.fromOffset(6, 140), "Akurasi Lawan: 100% | Est. Elo: -", CFG.THEME.MUTED, false, 9)
 
+-- Baris tombol 1
 local bHint = mkBtn(body, UDim2.fromOffset(56, 24), UDim2.fromOffset(6, 162),  "Hint: ON", CFG.THEME.ACCENT, CFG.THEME.ACCENT_DARK)
 local bAD   = mkBtn(body, UDim2.fromOffset(60, 24), UDim2.fromOffset(66, 162), "NoDraw", Color3.fromRGB(52, 184, 138))
 local bSq   = mkBtn(body, UDim2.fromOffset(48, 24), UDim2.fromOffset(130, 162),"Kotak", CFG.THEME.PURPLE)
@@ -370,11 +371,28 @@ local bGap  = mkBtn(body, UDim2.fromOffset(48, 24), UDim2.fromOffset(182, 162),"
 local bSym  = mkBtn(body, UDim2.fromOffset(36, 24), UDim2.fromOffset(234, 162),"UNI", CFG.THEME.CARD_ALT, CFG.THEME.TEXT)
 local bScan = mkBtn(body, UDim2.fromOffset(26, 24), UDim2.fromOffset(274, 162),"↻", CFG.THEME.SPECTATE)
 
-local bDm   = mkBtn(body, UDim2.fromOffset(28, 20), UDim2.fromOffset(6, 194),  "D-", CFG.THEME.CARD_ALT, CFG.THEME.TEXT)
-local bDp   = mkBtn(body, UDim2.fromOffset(28, 20), UDim2.fromOffset(38, 194), "D+", CFG.THEME.CARD_ALT, CFG.THEME.TEXT)
-local bBdg  = mkBtn(body, UDim2.fromOffset(52, 20), UDim2.fromOffset(70, 194), "Badge", CFG.THEME.TEAL)
-mkLbl(body, UDim2.new(1, -132, 0, 20), UDim2.fromOffset(128, 194), "RightShift: UI • End: Unload", CFG.THEME.MUTED, false, 8)
-mkLbl(body, UDim2.new(1, -12, 0, 14), UDim2.fromOffset(6, 220),  "⌜⌝ Asal • Ganda Tujuan • ⊕ Skak • × Celah", CFG.THEME.MUTED, false, 8)
+-- Baris tombol 2 (sudah dirapikan dengan tombol Auto: ON/OFF)
+local bDm   = mkBtn(body, UDim2.fromOffset(28, 22), UDim2.fromOffset(6, 192),  "D-", CFG.THEME.CARD_ALT, CFG.THEME.TEXT)
+local bDp   = mkBtn(body, UDim2.fromOffset(28, 22), UDim2.fromOffset(38, 192), "D+", CFG.THEME.CARD_ALT, CFG.THEME.TEXT)
+local bBdg  = mkBtn(body, UDim2.fromOffset(50, 22), UDim2.fromOffset(70, 192), "Badge", CFG.THEME.TEAL)
+local bAuto = mkBtn(body, UDim2.fromOffset(74, 22), UDim2.fromOffset(124, 192),"Auto: OFF", CFG.THEME.CARD_ALT, CFG.THEME.TEXT)
+mkLbl(body, UDim2.fromOffset(96, 22), UDim2.fromOffset(204, 192), "F6:Auto • RShift:UI", CFG.THEME.MUTED, false, 8)
+mkLbl(body, UDim2.new(1, -12, 0, 14), UDim2.fromOffset(6, 222),  "⌜⌝ Asal • Ganda Tujuan • ⊕ Skak • × Celah • End: Unload", CFG.THEME.MUTED, false, 8)
+
+local function syncToggleVisuals()
+	bHint.Text = "Hint: " .. (CFG.HINTS_ENABLED and "ON" or "OFF")
+	bHint.BackgroundColor3 = CFG.HINTS_ENABLED and CFG.THEME.ACCENT or Color3.fromRGB(85, 52, 50)
+	bHint.TextColor3 = CFG.HINTS_ENABLED and CFG.THEME.ACCENT_DARK or CFG.THEME.TEXT
+	bAD.BackgroundColor3 = CFG.ANTI_DRAW and Color3.fromRGB(52, 184, 138) or CFG.THEME.CARD_ALT
+	bBdg.BackgroundColor3 = CFG.SHOW_BADGES and CFG.THEME.TEAL or CFG.THEME.CARD_ALT
+	bSq.BackgroundColor3 = CFG.SHOW_SQUARE_HIGHLIGHTS and CFG.THEME.PURPLE or CFG.THEME.CARD_ALT
+	bGap.BackgroundColor3 = CFG.SHOW_FATAL_GAPS and Color3.fromRGB(48, 168, 178) or CFG.THEME.CARD_ALT
+	bSym.Text = (CFG.SYMBOL_MODE == "UNICODE") and "UNI" or "ASC"
+	bAuto.Text = CFG.AUTOPLAY and "Auto: ON" or "Auto: OFF"
+	bAuto.BackgroundColor3 = CFG.AUTOPLAY and CFG.THEME.AUTO_ON or CFG.THEME.CARD_ALT
+	bAuto.TextColor3 = CFG.AUTOPLAY and Color3.fromRGB(20, 16, 12) or CFG.THEME.TEXT
+end
+syncToggleVisuals()
 
 local conns, alive = {}, true
 local dragging, dragStart, startPos
@@ -394,23 +412,58 @@ conns[#conns + 1] = S.UserInputService.InputChanged:Connect(function(inp)
 end)
 
 local St = {
-	sess = nil, fen = nil, locked = nil, prevBs = nil, prevCp = nil, prevMate = false,
+	sess = nil, fen = nil, autoFen = nil, locked = nil, prevBs = nil, prevCp = nil, prevMate = false,
 	prevSug = nil, lastPly = -1, myPlyMarked = -1, myBadge = nil, myUci = nil,
 	mateSfx = false, overSfx = false, cache = {}, seenFens = {},
-	acc1 = {}, acc2 = {}, cpl1 = {}, gen = 0, mini = false, lastBeat = os.clock(),
+	accMe = {}, accOpp = {}, cplOpp = {}, gen = 0, mini = false, lastBeat = os.clock(),
 }
 M.State = St
 
 local function reset()
-	St.fen, St.locked, St.prevBs, St.prevCp, St.prevMate = nil, nil, nil, nil, false
+	St.fen, St.autoFen, St.locked, St.prevBs, St.prevCp, St.prevMate = nil, nil, nil, nil, nil, false
 	St.prevSug, St.lastPly, St.myPlyMarked, St.myBadge, St.myUci = nil, -1, -1, nil, nil
 	St.mateSfx, St.overSfx = false, false
-	table.clear(St.acc1); table.clear(St.acc2); table.clear(St.cpl1); table.clear(St.seenFens)
+	table.clear(St.accMe); table.clear(St.accOpp); table.clear(St.cplOpp); table.clear(St.seenFens)
 	if M.MiniEngine.clearTables then M.MiniEngine.clearTables() end
 end
+
 local function avg(t, fallback)
 	if #t == 0 then return fallback or 100 end
 	local s = 0; for i = 1, #t do s += t[i] end; return s / #t
+end
+
+local function tryAutoPlay(sess, uci)
+	if not sess or type(uci) ~= "string" or #uci < 4 then return false end
+	local fromAlg, toAlg = uci:sub(1, 2), uci:sub(3, 4)
+	local promo = (#uci >= 5) and uci:sub(5, 5):lower() or nil
+
+	local function attempt(fn)
+		local ok, res = pcall(fn)
+		return ok and res ~= false
+	end
+
+	for _, method in ipairs({ "makeMove", "playMove", "submitMove", "move" }) do
+		if type(sess[method]) == "function" then
+			if attempt(function() return sess[method](sess, uci) end) then return true end
+			if attempt(function() return sess[method](sess, fromAlg, toAlg, promo) end) then return true end
+		end
+	end
+	if App.board then
+		for _, method in ipairs({ "makeMove", "onMove", "playMove" }) do
+			if type(App.board[method]) == "function" then
+				if attempt(function() return App.board[method](App.board, fromAlg, toAlg, promo) end) then return true end
+				if attempt(function() return App.board[method](App.board, uci) end) then return true end
+			end
+		end
+	end
+	return false
+end
+
+local function toggleAutoplay()
+	CFG.AUTOPLAY = not CFG.AUTOPLAY
+	St.autoFen = nil
+	syncToggleVisuals()
+	M.saveSettings()
 end
 
 local function unload()
@@ -428,56 +481,58 @@ env.__RoChessAssistantCleanup = unload
 conns[#conns + 1] = btnClose.Activated:Connect(unload)
 conns[#conns + 1] = btnMin.Activated:Connect(function()
 	St.mini = not St.mini; body.Visible = not St.mini; evalTrack.Visible = not St.mini
-	main.Size = St.mini and UDim2.fromOffset(324, 28) or UDim2.fromOffset(324, 272)
+	main.Size = St.mini and UDim2.fromOffset(324, 28) or UDim2.fromOffset(324, 274)
 end)
 conns[#conns + 1] = bHint.Activated:Connect(function()
 	CFG.HINTS_ENABLED = not CFG.HINTS_ENABLED
-	bHint.Text = "Hint: " .. (CFG.HINTS_ENABLED and "ON" or "OFF")
-	bHint.BackgroundColor3 = CFG.HINTS_ENABLED and CFG.THEME.ACCENT or Color3.fromRGB(85, 52, 50)
 	if not CFG.HINTS_ENABLED then Overlay.clearAll() end
-	M.saveSettings()
+	syncToggleVisuals(); M.saveSettings()
 end)
 conns[#conns + 1] = bAD.Activated:Connect(function()
 	CFG.ANTI_DRAW = not CFG.ANTI_DRAW
-	bAD.BackgroundColor3 = CFG.ANTI_DRAW and Color3.fromRGB(52, 184, 138) or CFG.THEME.CARD_ALT
-	St.fen, St.locked = nil, nil
-	M.saveSettings()
+	St.fen, St.locked, St.autoFen = nil, nil, nil
+	syncToggleVisuals(); M.saveSettings()
 end)
 conns[#conns + 1] = bBdg.Activated:Connect(function()
 	CFG.SHOW_BADGES = not CFG.SHOW_BADGES
-	bBdg.BackgroundColor3 = CFG.SHOW_BADGES and CFG.THEME.TEAL or CFG.THEME.CARD_ALT
 	if not CFG.SHOW_BADGES then
 		for _, st in pairs(Overlay.badges) do if st.circle then st.circle:Destroy() end end
 		Overlay.badges = {}
 	end
-	M.saveSettings()
+	syncToggleVisuals(); M.saveSettings()
 end)
 conns[#conns + 1] = bSq.Activated:Connect(function()
 	CFG.SHOW_SQUARE_HIGHLIGHTS = not CFG.SHOW_SQUARE_HIGHLIGHTS
-	bSq.BackgroundColor3 = CFG.SHOW_SQUARE_HIGHLIGHTS and CFG.THEME.PURPLE or CFG.THEME.CARD_ALT
 	if not CFG.SHOW_SQUARE_HIGHLIGHTS then clearList(Overlay.highlights) end
-	M.saveSettings()
+	syncToggleVisuals(); M.saveSettings()
 end)
 conns[#conns + 1] = bGap.Activated:Connect(function()
 	CFG.SHOW_FATAL_GAPS = not CFG.SHOW_FATAL_GAPS
-	bGap.BackgroundColor3 = CFG.SHOW_FATAL_GAPS and Color3.fromRGB(48, 168, 178) or CFG.THEME.CARD_ALT
 	if not CFG.SHOW_FATAL_GAPS then clearList(Overlay.gaps) end
-	M.saveSettings()
+	syncToggleVisuals(); M.saveSettings()
 end)
 conns[#conns + 1] = bSym.Activated:Connect(function()
 	CFG.SYMBOL_MODE = (CFG.SYMBOL_MODE == "UNICODE") and "CLASSIC" or "UNICODE"
-	bSym.Text = (CFG.SYMBOL_MODE == "UNICODE") and "UNI" or "ASC"
-	Overlay.syncPositions(); M.saveSettings()
+	syncToggleVisuals(); Overlay.syncPositions(); M.saveSettings()
 end)
+conns[#conns + 1] = bAuto.Activated:Connect(toggleAutoplay)
 conns[#conns + 1] = bScan.Activated:Connect(function()
-	if St.fen then St.cache[St.fen] = nil end; St.fen, St.locked = nil, nil
+	if St.fen then St.cache[St.fen] = nil end
+	St.fen, St.locked, St.autoFen = nil, nil, nil
 end)
-conns[#conns + 1] = bDm.Activated:Connect(function() CFG.STOCKFISH_DEPTH = math.max(5, CFG.STOCKFISH_DEPTH - 1); St.fen, St.locked = nil, nil; M.saveSettings() end)
-conns[#conns + 1] = bDp.Activated:Connect(function() CFG.STOCKFISH_DEPTH = math.min(15, CFG.STOCKFISH_DEPTH + 1); St.fen, St.locked = nil, nil; M.saveSettings() end)
+conns[#conns + 1] = bDm.Activated:Connect(function()
+	CFG.STOCKFISH_DEPTH = math.max(5, CFG.STOCKFISH_DEPTH - 1)
+	St.fen, St.locked = nil, nil; M.saveSettings()
+end)
+conns[#conns + 1] = bDp.Activated:Connect(function()
+	CFG.STOCKFISH_DEPTH = math.min(15, CFG.STOCKFISH_DEPTH + 1)
+	St.fen, St.locked = nil, nil; M.saveSettings()
+end)
 conns[#conns + 1] = S.UserInputService.InputBegan:Connect(function(inp, gp)
 	if not alive or gp then return end
 	if inp.KeyCode == CFG.UNLOAD_KEY then unload()
-	elseif inp.KeyCode == CFG.TOGGLE_UI_KEY then uiGui.Enabled = not uiGui.Enabled; Overlay.gui.Enabled = uiGui.Enabled end
+	elseif inp.KeyCode == CFG.TOGGLE_UI_KEY then uiGui.Enabled = not uiGui.Enabled; Overlay.gui.Enabled = uiGui.Enabled
+	elseif inp.KeyCode == CFG.AUTOPLAY_KEY then toggleAutoplay() end
 end)
 
 local cam = workspace.CurrentCamera
@@ -507,14 +562,14 @@ task.spawn(function()
 					playSfx("over")
 					Overlay.clearAll()
 				end
-				lblTitle.Text = "OMEGA v21.0 • GAME OVER"
+				lblTitle.Text = "APEX v22.0 • GAME OVER"
 				lblTitle.TextColor3 = CFG.THEME.AMBER
 				return
 			end
 
 			if not sess or not sess.engine then
 				Overlay.clearAll()
-				lblTitle.Text = "OMEGA v21.0 • STANDBY"
+				lblTitle.Text = "APEX v22.0 • STANDBY"
 				lblTitle.TextColor3 = CFG.THEME.MUTED
 				return
 			end
@@ -553,7 +608,7 @@ task.spawn(function()
 			lblEval.Text = string.format("Eval: %+.1f • Win: %.0f%% • Mat: %+d • %s", curCp, (mySide == 1 and winPct or 100 - winPct), scan.diff, scan.phase)
 
 			if spec then
-				lblTitle.Text = "OMEGA v21.0 • SPECTATOR"
+				lblTitle.Text = "APEX v22.0 • SPECTATOR"
 				lblTitle.TextColor3 = CFG.THEME.SPECTATE
 				if fen == St.fen then return end
 				local pBs, pSug, pMate = St.prevBs, St.prevSug, St.prevMate
@@ -568,11 +623,11 @@ task.spawn(function()
 					Overlay.showSquareHighlights(motifs.squares, badge, wM and "me" or "opp")
 					local pretty = pBs and BU.pretty(pBs, lm) or lm
 					if wM then
-						St.acc1[#St.acc1 + 1] = acc; lblBest.Text = "Putih: " .. pretty .. " [" .. badge.label .. "]"; lblBest.TextColor3 = badge.color; lblBestD.Text = badge.desc
+						St.accMe[#St.accMe + 1] = acc; lblBest.Text = "Putih: " .. pretty .. " [" .. badge.label .. "]"; lblBest.TextColor3 = badge.color; lblBestD.Text = badge.desc
 					else
-						St.acc2[#St.acc2 + 1] = acc; lblOpp.Text = "Hitam: " .. pretty .. " [" .. badge.label .. "]"
+						St.accOpp[#St.accOpp + 1] = acc; lblOpp.Text = "Hitam: " .. pretty .. " [" .. badge.label .. "]"
 					end
-					lblAcc.Text = string.format("Akurasi: P %.0f%% | H %.0f%%", avg(St.acc1, 100), avg(St.acc2, 100))
+					lblAcc.Text = string.format("Akurasi: P %.0f%% | H %.0f%%", avg(St.accMe, 100), avg(St.accOpp, 100))
 					St.lastPly = ply
 				end
 				St.prevCp, St.prevMate, St.prevSug, St.prevBs = res.cp, res.isMate, res.best, bs
@@ -580,12 +635,12 @@ task.spawn(function()
 				return
 			end
 
-			lblTitle.Text = "OMEGA v21.0 • " .. (CFG.ANTI_DRAW and "NO-DRAW" or "NORMAL")
-			lblTitle.TextColor3 = CFG.THEME.ACCENT
+			lblTitle.Text = "APEX v22.0 • " .. (CFG.AUTOPLAY and "AUTO" or (CFG.ANTI_DRAW and "NO-DRAW" or "PLAY"))
+			lblTitle.TextColor3 = CFG.AUTOPLAY and CFG.THEME.AUTO_ON or CFG.THEME.ACCENT
 			local myW = (mySide == 1)
 
 			if not Ad.isMyTurn(sess, fen) then
-				St.fen, St.locked = nil, nil
+				St.fen, St.locked, St.autoFen = nil, nil, nil
 				if ply > St.myPlyMarked and ply > 0 and St.myBadge then
 					local mv = ucis[ply]
 					St.myPlyMarked = ply
@@ -611,8 +666,8 @@ task.spawn(function()
 			if St.prevCp ~= nil and ply > St.lastPly and ply > 0 then
 				local oppMv = ucis[ply]
 				local ob, oAcc, oCpl, om = M.classifyPlayed(pBs, oppMv, St.prevCp, res.cp, pMate, res.isMate, nil, myW and -1 or 1)
-				St.acc2[#St.acc2 + 1] = oAcc
-				St.cpl1[#St.cpl1 + 1] = oCpl * 10
+				St.accOpp[#St.accOpp + 1] = oAcc
+				St.cplOpp[#St.cplOpp + 1] = oCpl * 100
 				Overlay.placeBadge("slot2", oppMv, ob, not myW)
 				Overlay.showSquareHighlights(om.squares, ob, "opp")
 				lblOpp.Text = "Lawan: " .. (pBs and BU.pretty(pBs, oppMv) or oppMv) .. " [" .. ob.label .. "]"
@@ -632,17 +687,30 @@ task.spawn(function()
 			lblBestD.Text = (trapInfo and trapInfo.note) or badge.desc
 			lblThreat.Text = threat and ("Prediksi Lawan: " .. threat.pretty .. (threat.isMate and " (BAHAYA MAT!)" or "")) or "Prediksi Lawan: -"
 			lblStatus.Text = (res.source or "API") .. " • D" .. (res.depth or CFG.STOCKFISH_DEPTH)
-			local estElo = M.Analytics.elo(avg(St.acc1, 95), avg(St.cpl1, 20))
-			lblAcc.Text = string.format("Akurasi: L %.0f%% | Est. Elo: ~%d", avg(St.acc2, 100), estElo)
+			local oppElo = (#St.cplOpp > 0) and M.Analytics.elo(avg(St.accOpp, 85), avg(St.cplOpp, 35)) or nil
+			lblAcc.Text = string.format("Akurasi Lawan: %.0f%% | Est. Elo Lawan: %s", avg(St.accOpp, 100), oppElo and ("~" .. oppElo) or "-")
 
 			if CFG.HINTS_ENABLED then
 				Overlay.placeBadge("slot1", res.best, badge, myW)
 				Overlay.showSquareHighlights(myM.squares, badge, "me")
+			end
+
+			if CFG.AUTOPLAY and St.autoFen ~= fen then
+				St.autoFen = fen
+				local targetMove, targetFen = res.best, fen
+				task.delay(CFG.AUTOPLAY_DELAY or 0.35, function()
+					if not alive or not CFG.AUTOPLAY then return end
+					if App.session ~= sess or sess.over then return end
+					if Ad.getFen(sess) ~= targetFen then return end
+					if not Ad.isMyTurn(sess, targetFen) then return end
+					local played = tryAutoPlay(sess, targetMove)
+					lblStatus.Text = played and ("Autoplay: " .. BU.pretty(bs, targetMove)) or "Autoplay: method game tidak cocok"
+				end)
 			end
 		end)
 		task.wait(CFG.LOOP_INTERVAL)
 	end
 end)
 
-print("[RoChess v21.0 OMEGA] Modul 04 aktif")
+print("[RoChess v22.0 APEX-AUTO] Modul 04 aktif")
 return M
