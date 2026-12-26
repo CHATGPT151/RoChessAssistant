@@ -1,4 +1,4 @@
--- 04_overlay_ui_main.lua (v19.0 Sovereign: Shadow Brackets + SKAK Crosshair + Fatal Gaps + Live Eval Bar)
+-- 04_overlay_ui_main.lua (v19.5 Sovereign: Shadow Brackets + SKAK Crosshair + Fatal Gaps + Live Eval Bar)
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local M = assert(env.RoChessMod, "Load 01, 02 & 03 terlebih dahulu")
 local S, CFG, App, Engine = M.Services, M.CFG, M.App, M.Engine
@@ -6,7 +6,6 @@ local BU, Ad = M.BoardUtil, M.Adapter
 
 if CFG.SHOW_FATAL_GAPS == nil then CFG.SHOW_FATAL_GAPS = true end
 
--- Audio SFX
 local sfxMate = Instance.new("Sound")
 sfxMate.SoundId, sfxMate.Volume, sfxMate.Parent = CFG.SFX_CHECKMATE, CFG.SOUND_VOLUME, S.SoundService
 local sfxOver = Instance.new("Sound")
@@ -17,16 +16,8 @@ local function playSfx(kind)
 	pcall(function() t.Volume = CFG.SOUND_VOLUME; t.TimePosition = 0; t:Play() end)
 end
 
--- ============================================================================
--- OVERLAY v19: SHADOW BRACKETS + DOUBLE FRAME + SKAK CROSSHAIR + FATAL GAPS
--- ============================================================================
-local Overlay = {
-	gui = nil,
-	badges = {},
-	highlights = {},
-	rings = {},
-	gaps = {},
-}
+local Overlay = { gui = nil, badges = {}, highlights = {}, rings = {}, gaps = {} }
+M.Overlay = Overlay
 
 Overlay.gui = Instance.new("ScreenGui")
 Overlay.gui.Name = "RoChessV19Overlay"
@@ -49,23 +40,14 @@ local function sqGeo(alg)
 	if type(alg) ~= "string" or #alg < 2 then return nil end
 	local root = getBoardRoot()
 	if not root or not Overlay.gui then return nil end
-
 	local file = string.byte(alg:sub(1, 1):lower()) - 97
 	local rank = (tonumber(alg:sub(2, 2)) or 1) - 1
 	if file < 0 or file > 7 or rank < 0 or rank > 7 then return nil end
-
 	local bg = root:FindFirstAncestorOfClass("ScreenGui")
 	if bg then
-		if Overlay.gui.IgnoreGuiInset ~= bg.IgnoreGuiInset then
-			Overlay.gui.IgnoreGuiInset = bg.IgnoreGuiInset
-		end
-		pcall(function()
-			if Overlay.gui.ScreenInsets ~= bg.ScreenInsets then
-				Overlay.gui.ScreenInsets = bg.ScreenInsets
-			end
-		end)
+		if Overlay.gui.IgnoreGuiInset ~= bg.IgnoreGuiInset then Overlay.gui.IgnoreGuiInset = bg.IgnoreGuiInset end
+		pcall(function() if Overlay.gui.ScreenInsets ~= bg.ScreenInsets then Overlay.gui.ScreenInsets = bg.ScreenInsets end end)
 	end
-
 	local relX = root.AbsolutePosition.X - Overlay.gui.AbsolutePosition.X
 	local relY = root.AbsolutePosition.Y - Overlay.gui.AbsolutePosition.Y
 	local flip = Ad.isFlipped(App.session)
@@ -96,51 +78,39 @@ local function clearList(list)
 	end
 end
 
--- Siku penjepit sudut (dengan bayangan gelap agar kontras di petak terang)
 local function addCornerBrackets(parent, col, thick, len, zIdx)
 	local corners = {
-		{ UDim2.fromOffset(0, 0),         UDim2.fromOffset(len, thick) },
-		{ UDim2.fromOffset(0, 0),         UDim2.fromOffset(thick, len) },
-		{ UDim2.new(1, -len, 0, 0),       UDim2.fromOffset(len, thick) },
-		{ UDim2.new(1, -thick, 0, 0),     UDim2.fromOffset(thick, len) },
-		{ UDim2.new(0, 0, 1, -thick),     UDim2.fromOffset(len, thick) },
-		{ UDim2.new(0, 0, 1, -len),       UDim2.fromOffset(thick, len) },
-		{ UDim2.new(1, -len, 1, -thick),  UDim2.fromOffset(len, thick) },
-		{ UDim2.new(1, -thick, 1, -len),  UDim2.fromOffset(thick, len) },
+		{ UDim2.fromOffset(0, 0),        UDim2.fromOffset(len, thick) },
+		{ UDim2.fromOffset(0, 0),        UDim2.fromOffset(thick, len) },
+		{ UDim2.new(1, -len, 0, 0),      UDim2.fromOffset(len, thick) },
+		{ UDim2.new(1, -thick, 0, 0),    UDim2.fromOffset(thick, len) },
+		{ UDim2.new(0, 0, 1, -thick),    UDim2.fromOffset(len, thick) },
+		{ UDim2.new(0, 0, 1, -len),      UDim2.fromOffset(thick, len) },
+		{ UDim2.new(1, -len, 1, -thick), UDim2.fromOffset(len, thick) },
+		{ UDim2.new(1, -thick, 1, -len), UDim2.fromOffset(thick, len) },
 	}
 	for _, c in ipairs(corners) do
 		local bar = Instance.new("Frame", parent)
-		bar.Position = c[1]
-		bar.Size = c[2]
-		bar.BackgroundColor3 = col
-		bar.BorderSizePixel = 0
-		bar.ZIndex = zIdx
+		bar.Position = c[1]; bar.Size = c[2]; bar.BackgroundColor3 = col
+		bar.BorderSizePixel = 0; bar.ZIndex = zIdx
 	end
 end
 
--- Buat kotak dengan ciri khas peran: origin | dest | reason | check | gap
 local function addDistinctBox(list, alg, role, badgeCol, ownerCol, isMe, zIdx, miniSym)
 	local g = sqGeo(alg); if not g then return end
 	local pad = (role == "dest" or role == "check") and 1 or ((role == "origin") and 3 or 2)
-
 	local f = Instance.new("Frame")
 	f.Size = UDim2.fromOffset(g.w - pad * 2, g.h - pad * 2)
 	f.Position = UDim2.fromOffset(g.sx + pad, g.sy + pad)
-	f.BackgroundColor3 = badgeCol
-	f.BorderSizePixel = 0
-	f.ZIndex = zIdx
-	f.Parent = Overlay.gui
+	f.BackgroundColor3 = badgeCol; f.BorderSizePixel = 0; f.ZIndex = zIdx; f.Parent = Overlay.gui
 
 	if role == "origin" then
-		-- 1. YANG MAU DIGERAKKAN: hampir bening + siku penjepit tebal dengan bayangan gelap
 		f.BackgroundTransparency = 0.91
 		local bLen = math.clamp(math.floor(g.minDim * 0.27), 10, 18)
 		addCornerBrackets(f, Color3.fromRGB(16, 14, 18), 4.6, bLen + 1, zIdx + 1)
 		addCornerBrackets(f, ownerCol, 2.6, bLen, zIdx + 2)
 		addCornerBrackets(f, badgeCol, 1.3, math.max(6, bLen - 4), zIdx + 3)
-
 	elseif role == "dest" then
-		-- 2. TUJUAN GERAK: transparan sedang + bingkai ganda
 		f.BackgroundTransparency = 0.72
 		Instance.new("UICorner", f).CornerRadius = UDim.new(0, 5)
 		local outer = Instance.new("UIStroke", f)
@@ -151,18 +121,16 @@ local function addDistinctBox(list, alg, role, badgeCol, ownerCol, isMe, zIdx, m
 		Instance.new("UICorner", inner).CornerRadius = UDim.new(0, 4)
 		local ist = Instance.new("UIStroke", inner)
 		ist.Color = badgeCol; ist.Thickness = 1.6; ist.Transparency = 0.14
-
 	elseif role == "check" then
-		-- 3. SKAK KHUSUS: merah transparan + crosshair tegas di 4 sisi tengah
 		f.BackgroundTransparency = 0.74
 		Instance.new("UICorner", f).CornerRadius = UDim.new(1, 0)
 		local st = Instance.new("UIStroke", f)
 		st.Color = Color3.fromRGB(255, 64, 64); st.Thickness = 3.0; st.Transparency = 0.05
 		local ticks = {
-			{ UDim2.new(0.5, -1, 0, -2),   UDim2.fromOffset(2, 9) },
-			{ UDim2.new(0.5, -1, 1, -7),   UDim2.fromOffset(2, 9) },
-			{ UDim2.new(0, -2, 0.5, -1),   UDim2.fromOffset(9, 2) },
-			{ UDim2.new(1, -7, 0.5, -1),   UDim2.fromOffset(9, 2) },
+			{ UDim2.new(0.5, -1, 0, -2), UDim2.fromOffset(2, 9) },
+			{ UDim2.new(0.5, -1, 1, -7), UDim2.fromOffset(2, 9) },
+			{ UDim2.new(0, -2, 0.5, -1), UDim2.fromOffset(9, 2) },
+			{ UDim2.new(1, -7, 0.5, -1), UDim2.fromOffset(9, 2) },
 		}
 		for _, t in ipairs(ticks) do
 			local tk = Instance.new("Frame", f)
@@ -170,38 +138,32 @@ local function addDistinctBox(list, alg, role, badgeCol, ownerCol, isMe, zIdx, m
 			tk.BackgroundColor3 = Color3.fromRGB(255, 224, 224)
 			tk.BorderSizePixel = 0; tk.ZIndex = zIdx + 2
 		end
-
 	elseif role == "gap" then
-		-- 4. CELAH KOSONG FATAL: bingkai halus + tanda silang kecil '×' di tengah
 		f.BackgroundTransparency = 0.87
 		Instance.new("UICorner", f).CornerRadius = UDim.new(0, 4)
 		local st = Instance.new("UIStroke", f)
 		st.Color = badgeCol; st.Thickness = 1.4; st.Transparency = 0.32
 		local xLbl = Instance.new("TextLabel", f)
 		xLbl.Size = UDim2.fromScale(1, 1); xLbl.BackgroundTransparency = 1
-		xLbl.Text = "×"; xLbl.Font = Enum.Font.GothamBlack; xLbl.TextSize = math.clamp(math.floor(g.minDim * 0.28), 11, 18)
+		xLbl.Text = "×"; xLbl.Font = Enum.Font.GothamBlack
+		xLbl.TextSize = math.clamp(math.floor(g.minDim * 0.28), 11, 18)
 		xLbl.TextColor3 = badgeCol; xLbl.TextTransparency = 0.25; xLbl.ZIndex = zIdx + 1
-
 	else
-		-- 5. ALASAN / TARGET: strip pemilik + berlian + simbol mini
 		f.BackgroundTransparency = 0.80
 		Instance.new("UICorner", f).CornerRadius = UDim.new(0, 3)
 		local st = Instance.new("UIStroke", f)
 		st.Color = badgeCol; st.Thickness = 1.6; st.Transparency = 0.22
-
 		local strip = Instance.new("Frame", f)
 		strip.Size = UDim2.new(1, 0, 0, 3)
 		strip.Position = isMe and UDim2.fromOffset(0, 0) or UDim2.new(0, 0, 1, -3)
 		strip.BackgroundColor3 = ownerCol; strip.BackgroundTransparency = 0.14
 		strip.BorderSizePixel = 0; strip.ZIndex = zIdx + 2
-
 		local dia = Instance.new("Frame", f)
 		dia.Size = UDim2.fromOffset(9, 9)
 		dia.Position = isMe and UDim2.fromOffset(4, 5) or UDim2.new(0, 4, 1, -14)
 		dia.BackgroundColor3 = badgeCol; dia.BorderSizePixel = 0
 		dia.Rotation = 45; dia.ZIndex = zIdx + 3
 		local dst = Instance.new("UIStroke", dia); dst.Color = ownerCol; dst.Thickness = 1.2
-
 		if miniSym and miniSym ~= "" then
 			local lbl = Instance.new("TextLabel", f)
 			lbl.Size = UDim2.fromOffset(26, 12)
@@ -212,7 +174,6 @@ local function addDistinctBox(list, alg, role, badgeCol, ownerCol, isMe, zIdx, m
 			lbl.Text = miniSym; lbl.ZIndex = zIdx + 3
 		end
 	end
-
 	list[#list + 1] = { inst = f, alg = alg, pad = pad }
 	return list[#list]
 end
@@ -338,7 +299,7 @@ function Overlay.clearAll()
 end
 
 -- ============================================================================
--- UI v19 SOVEREIGN (+ LIVE VERTICAL EVAL BAR + THREAT & GAP RADAR)
+-- UI v19.5 SOVEREIGN (+ LIVE VERTICAL EVAL BAR + THREAT & GAP RADAR)
 -- ============================================================================
 local uiGui = Instance.new("ScreenGui")
 uiGui.Name = "RoChessV19UI"
@@ -346,28 +307,24 @@ uiGui.ResetOnSpawn = false
 uiGui.IgnoreGuiInset = true
 uiGui.DisplayOrder = 20
 uiGui.Parent = M.PlayerGui
+M.UIGui = uiGui
 
 local main = Instance.new("Frame", uiGui)
-main.Size = UDim2.fromOffset(318, 258)
+main.Size = UDim2.fromOffset(318, 260)
 main.Position = UDim2.new(0.014, 0, 0.24, 0)
 main.BackgroundColor3 = CFG.THEME.BG
 main.BorderSizePixel = 0
 Instance.new("UICorner", main).CornerRadius = UDim.new(0, 9)
 local mst = Instance.new("UIStroke", main); mst.Color = CFG.THEME.BORDER; mst.Thickness = 1.2
 
--- Eval Bar Vertikal di tepi kiri panel
 local evalTrack = Instance.new("Frame", main)
-evalTrack.Size = UDim2.new(0, 8, 1, -38)
-evalTrack.Position = UDim2.fromOffset(5, 33)
-evalTrack.BackgroundColor3 = Color3.fromRGB(46, 44, 42)
-evalTrack.BorderSizePixel = 0
+evalTrack.Size = UDim2.new(0, 8, 1, -38); evalTrack.Position = UDim2.fromOffset(5, 33)
+evalTrack.BackgroundColor3 = Color3.fromRGB(46, 44, 42); evalTrack.BorderSizePixel = 0
 Instance.new("UICorner", evalTrack).CornerRadius = UDim.new(0, 4)
 
 local evalFill = Instance.new("Frame", evalTrack)
-evalFill.Size = UDim2.new(1, 0, 0.5, 0)
-evalFill.Position = UDim2.new(0, 0, 0.5, 0)
-evalFill.BackgroundColor3 = Color3.fromRGB(242, 242, 238)
-evalFill.BorderSizePixel = 0
+evalFill.Size = UDim2.new(1, 0, 0.5, 0); evalFill.Position = UDim2.new(0, 0, 0.5, 0)
+evalFill.BackgroundColor3 = Color3.fromRGB(242, 242, 238); evalFill.BorderSizePixel = 0
 Instance.new("UICorner", evalFill).CornerRadius = UDim.new(0, 4)
 
 local function setEvalBar(cp, isMate)
@@ -398,18 +355,18 @@ local function mkBtn(parent, sz, pos, txt, bg, tc)
 	return b
 end
 
-local lblTitle = mkLbl(hdr, UDim2.new(1, -58, 1, 0), UDim2.fromOffset(10, 0), "SOVEREIGN v19 • STANDBY", CFG.THEME.ACCENT, true, 10)
-local btnClose = mkBtn(hdr, UDim2.fromOffset(22, 20), UDim2.new(1, -26, 0.5, -10), "×", Color3.fromRGB(178, 56, 56))
-local btnMin   = mkBtn(hdr, UDim2.fromOffset(22, 20), UDim2.new(1, -51, 0.5, -10), "_", CFG.THEME.CARD, CFG.THEME.TEXT)
+local lblTitle  = mkLbl(hdr, UDim2.new(1, -58, 1, 0), UDim2.fromOffset(10, 0), "SOVEREIGN v19.5 • STANDBY", CFG.THEME.ACCENT, true, 10)
+local btnClose  = mkBtn(hdr, UDim2.fromOffset(22, 20), UDim2.new(1, -26, 0.5, -10), "×", Color3.fromRGB(178, 56, 56))
+local btnMin    = mkBtn(hdr, UDim2.fromOffset(22, 20), UDim2.new(1, -51, 0.5, -10), "_", CFG.THEME.CARD, CFG.THEME.TEXT)
 
 local body = Instance.new("Frame", main)
 body.Size = UDim2.new(1, -16, 1, -28); body.Position = UDim2.fromOffset(16, 28); body.BackgroundTransparency = 1
 
-local lblStatus = mkLbl(body, UDim2.new(1, -12, 0, 16), UDim2.fromOffset(6, 4), "Menunggu pertandingan...", CFG.THEME.MUTED, false, 9)
-local lblBest   = mkLbl(body, UDim2.new(1, -12, 0, 24), UDim2.fromOffset(6, 20), "Kamu: -", CFG.THEME.ACCENT, true, 13)
-local lblBestD  = mkLbl(body, UDim2.new(1, -12, 0, 16), UDim2.fromOffset(6, 44), "Alasan: -", CFG.THEME.TEXT, false, 9)
-local lblThreat = mkLbl(body, UDim2.new(1, -12, 0, 16), UDim2.fromOffset(6, 62), "Prediksi Lawan: -", Color3.fromRGB(255, 138, 138), true, 9)
-local lblOpp    = mkLbl(body, UDim2.new(1, -12, 0, 20), UDim2.fromOffset(6, 82), "Lawan: -", CFG.THEME.AMBER, true, 11)
+local lblStatus = mkLbl(body, UDim2.new(1, -12, 0, 16), UDim2.fromOffset(6, 4),   "Menunggu pertandingan...", CFG.THEME.MUTED, false, 9)
+local lblBest   = mkLbl(body, UDim2.new(1, -12, 0, 24), UDim2.fromOffset(6, 20),  "Kamu: -", CFG.THEME.ACCENT, true, 13)
+local lblBestD  = mkLbl(body, UDim2.new(1, -12, 0, 16), UDim2.fromOffset(6, 44),  "Alasan: -", CFG.THEME.TEXT, false, 9)
+local lblThreat = mkLbl(body, UDim2.new(1, -12, 0, 16), UDim2.fromOffset(6, 62),  "Prediksi Lawan: -", Color3.fromRGB(255, 138, 138), true, 9)
+local lblOpp    = mkLbl(body, UDim2.new(1, -12, 0, 20), UDim2.fromOffset(6, 82),  "Lawan: -", CFG.THEME.AMBER, true, 11)
 local lblGaps   = mkLbl(body, UDim2.new(1, -12, 0, 16), UDim2.fromOffset(6, 102), "Celah Fatal: Aman", Color3.fromRGB(86, 218, 224), false, 9)
 local lblEval   = mkLbl(body, UDim2.new(1, -12, 0, 18), UDim2.fromOffset(6, 122), "Eval: 0.0 • Mat: = • D" .. CFG.STOCKFISH_DEPTH, CFG.THEME.TEAL, true, 10)
 local lblAcc    = mkLbl(body, UDim2.new(1, -12, 0, 16), UDim2.fromOffset(6, 140), "Akurasi: Kamu 100% | Lawan 100%", CFG.THEME.MUTED, false, 9)
@@ -424,9 +381,8 @@ local bScan = mkBtn(body, UDim2.fromOffset(22, 24), UDim2.fromOffset(274, 162),"
 local bDm   = mkBtn(body, UDim2.fromOffset(28, 20), UDim2.fromOffset(6, 192),  "D-", CFG.THEME.CARD_ALT, CFG.THEME.TEXT)
 local bDp   = mkBtn(body, UDim2.fromOffset(28, 20), UDim2.fromOffset(38, 192), "D+", CFG.THEME.CARD_ALT, CFG.THEME.TEXT)
 mkLbl(body, UDim2.new(1, -78, 0, 20), UDim2.fromOffset(72, 192), "RightShift: UI • End: Unload", CFG.THEME.MUTED, false, 8)
-mkLbl(body, UDim2.new(1, -12, 0, 14), UDim2.fromOffset(6, 214), "⌜⌝ Asal • Ganda Tujuan • ⊕ Skak • × Celah", CFG.THEME.MUTED, false, 8)
+mkLbl(body, UDim2.new(1, -12, 0, 14), UDim2.fromOffset(6, 214),  "⌜⌝ Asal • Ganda Tujuan • ⊕ Skak • × Celah", CFG.THEME.MUTED, false, 8)
 
--- Drag window
 local conns, alive = {}, true
 local dragging, dragStart, startPos
 conns[#conns + 1] = hdr.InputBegan:Connect(function(inp)
@@ -448,7 +404,10 @@ local St = {
 	sess = nil, fen = nil, locked = nil, prevBs = nil, prevCp = nil, prevMate = false,
 	prevSug = nil, lastPly = -1, myPlyMarked = -1, myBadge = nil, myUci = nil,
 	mateSfx = false, overSfx = false, cache = {}, acc1 = {}, acc2 = {}, gen = 0, mini = false,
+	lastBeat = os.clock(),
 }
+M.State = St
+
 local function reset()
 	St.fen, St.locked, St.prevBs, St.prevCp, St.prevMate = nil, nil, nil, nil, false
 	St.prevSug, St.lastPly, St.myPlyMarked, St.myBadge, St.myUci = nil, -1, -1, nil, nil
@@ -461,6 +420,7 @@ local function avg(t) if #t == 0 then return 100 end; local s = 0; for i = 1, #t
 local function unload()
 	if not alive then return end
 	alive = false; St.gen += 1
+	if M.Guardian and M.Guardian.stop then pcall(M.Guardian.stop) end
 	Overlay.clearAll(); pcall(Overlay.gui.Destroy, Overlay.gui)
 	pcall(sfxMate.Destroy, sfxMate); pcall(sfxOver.Destroy, sfxOver)
 	for _, c in ipairs(conns) do if c.Connected then c:Disconnect() end end
@@ -472,7 +432,7 @@ env.__RoChessAssistantCleanup = unload
 conns[#conns + 1] = btnClose.Activated:Connect(unload)
 conns[#conns + 1] = btnMin.Activated:Connect(function()
 	St.mini = not St.mini; body.Visible = not St.mini; evalTrack.Visible = not St.mini
-	main.Size = St.mini and UDim2.fromOffset(318, 28) or UDim2.fromOffset(318, 258)
+	main.Size = St.mini and UDim2.fromOffset(318, 28) or UDim2.fromOffset(318, 260)
 end)
 conns[#conns + 1] = bHint.Activated:Connect(function()
 	CFG.HINTS_ENABLED = not CFG.HINTS_ENABLED
@@ -500,6 +460,7 @@ conns[#conns + 1] = bGap.Activated:Connect(function()
 	CFG.SHOW_FATAL_GAPS = not CFG.SHOW_FATAL_GAPS
 	bGap.BackgroundColor3 = CFG.SHOW_FATAL_GAPS and Color3.fromRGB(48, 168, 178) or CFG.THEME.CARD_ALT
 	if not CFG.SHOW_FATAL_GAPS then clearList(Overlay.gaps) end
+	M.saveSettings()
 end)
 conns[#conns + 1] = bSym.Activated:Connect(function()
 	CFG.SYMBOL_MODE = (CFG.SYMBOL_MODE == "UNICODE") and "CLASSIC" or "UNICODE"
@@ -531,6 +492,7 @@ end)
 
 task.spawn(function()
 	while alive do
+		St.lastBeat = os.clock()
 		pcall(function()
 			local sess = App.session
 			if sess ~= St.sess then St.sess = sess; reset(); Overlay.clearAll() end
@@ -543,14 +505,14 @@ task.spawn(function()
 					playSfx("over")
 					Overlay.clearAll()
 				end
-				lblTitle.Text = "SOVEREIGN v19 • GAME OVER"
+				lblTitle.Text = "SOVEREIGN v19.5 • GAME OVER"
 				lblTitle.TextColor3 = CFG.THEME.AMBER
 				return
 			end
 
 			if not sess or not sess.engine then
 				Overlay.clearAll()
-				lblTitle.Text = "SOVEREIGN v19 • STANDBY"
+				lblTitle.Text = "SOVEREIGN v19.5 • STANDBY"
 				lblTitle.TextColor3 = CFG.THEME.MUTED
 				return
 			end
@@ -582,7 +544,7 @@ task.spawn(function()
 			lblEval.Text = string.format("Eval: %s • Mat: %+d • %s • D%d", St.prevCp and string.format("%+.1f", St.prevCp) or "0.0", scan.diff, scan.phase, CFG.STOCKFISH_DEPTH)
 
 			if spec then
-				lblTitle.Text = "SOVEREIGN v19 • SPECTATOR"
+				lblTitle.Text = "SOVEREIGN v19.5 • SPECTATOR"
 				lblTitle.TextColor3 = CFG.THEME.SPECTATE
 				if fen == St.fen then return end
 				local pBs, pSug, pMate = St.prevBs, St.prevSug, St.prevMate
@@ -609,7 +571,7 @@ task.spawn(function()
 				return
 			end
 
-			lblTitle.Text = "SOVEREIGN v19 • PLAYING"
+			lblTitle.Text = "SOVEREIGN v19.5 • PLAYING"
 			lblTitle.TextColor3 = CFG.THEME.ACCENT
 			local myW = (mySide == 1)
 
@@ -671,5 +633,5 @@ task.spawn(function()
 	end
 end)
 
-print("[RoChess v19.0 Sovereign] Aktif | TT Engine + Threat Radar + Fatal Gap Scanner")
+print("[RoChess v19.5 Sovereign] Modul 04 aktif")
 return M
