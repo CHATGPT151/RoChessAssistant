@@ -1,8 +1,10 @@
--- 03_analyzer_net.lua (v19.0 Sovereign: Fatal Gap Scanner + Threat Radar + 4-Layer Engine)
+-- 03_analyzer_net.lua (v19.5 Sovereign: Fatal Gap Scanner + Threat Radar + 4-Layer Engine)
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local M = assert(env.RoChessMod, "Load 01 & 02 terlebih dahulu")
 local BU, DIRS, VAL = M.BoardUtil, M.DIRS, M.PIECE_VAL
 local BADGES, CFG, Http = M.BADGES, M.CFG, M.Services.HttpService
+
+M.ApiHealth = M.ApiHealth or { sfFail = 0, lcFail = 0, cdbFail = 0, lastSource = "-", lastOkAt = 0 }
 
 local function uniqPush(list, seen, alg)
 	if alg and #alg == 2 and not seen[alg] then
@@ -11,7 +13,6 @@ local function uniqPush(list, seen, alg)
 	end
 end
 
--- Pemindai CELAH KOSONG FATAL (petak kosong dekat Raja yang diserang/tidak terjaga)
 M.scanFatalGaps = function(bs, mySide)
 	local gaps = {}
 	if not bs then return gaps end
@@ -26,11 +27,10 @@ M.scanFatalGaps = function(bs, mySide)
 					local atks = BU.getAttackers(bs, sq, -ownerSide)
 					if #atks > 0 then
 						local defs = BU.getAttackers(bs, sq, ownerSide)
-						-- Skor bahaya: kosong + diserang lebih banyak daripada dijaga
 						if #atks >= #defs then
 							gaps[#gaps + 1] = {
 								alg = BU.sqToAlg(sq),
-								tag = tag, -- "danger" (celah kita) | "attack" (celah musuh)
+								tag = tag,
 								sev = (#atks - #defs) + ((#defs == 0) and 2 or 0),
 							}
 						end
@@ -257,15 +257,12 @@ M.classifyPlayed = function(bsBefore, uci, prevCp, newCp, prevMate, newMate, bes
 	return BADGES.GOOD, math.max(85, acc), cpLoss, m
 end
 
--- ============================================================================
--- MULTI-API GRANDMASTER PIPELINE
--- ============================================================================
 local httpReq = request or http_request or (syn and syn.request) or (fluxus and fluxus.request)
 local function httpGet(url)
 	for i = 1, CFG.MAX_RETRIES do
 		local body
 		if type(httpReq) == "function" then
-			local ok, r = pcall(httpReq, { Url = url, Method = "GET", Headers = { ["User-Agent"] = "RoChessSovereign/19.0" } })
+			local ok, r = pcall(httpReq, { Url = url, Method = "GET", Headers = { ["User-Agent"] = "RoChessSovereign/19.5" } })
 			if ok and r and (r.StatusCode == 200 or r.Success) then body = r.Body end
 		else
 			local ok, r = pcall(game.HttpGet, game, url)
@@ -279,40 +276,42 @@ end
 local function querySF(fen, depth)
 	local d = math.clamp(depth or 15, 8, 15)
 	local body = httpGet(string.format("https://stockfish.online/api/s/v2.php?fen=%s&depth=%d", Http:UrlEncode(fen), d))
-	if not body then return nil end
+	if not body then M.ApiHealth.sfFail += 1; return nil end
 	local ok, data = pcall(Http.JSONDecode, Http, body)
-	if not ok or type(data) ~= "table" or data.success ~= true then return nil end
+	if not ok or type(data) ~= "table" or data.success ~= true then M.ApiHealth.sfFail += 1; return nil end
 	local best = type(data.bestmove) == "string" and (data.bestmove:match("bestmove%s+([a-h][1-8][a-h][1-8][qrbn]?)") or data.bestmove:match("^([a-h][1-8][a-h][1-8][qrbn]?)")) or nil
-	if not best or #best < 4 then return nil end
+	if not best or #best < 4 then M.ApiHealth.sfFail += 1; return nil end
 	local isM = data.mate ~= nil
 	local mp = isM and (tonumber(data.mate) or 0) or nil
 	local cp = isM and (mp >= 0 and 99 or -99) or (tonumber(data.evaluation) or 0)
-	local evalStr = isM and ("M" .. mp) or string.format("%+.1f", cp)
-	return { best = best, cp = cp, eval = evalStr, isMate = isM, depth = d, source = "Stockfish v2", pv = (data.continuation and data.continuation ~= "" and data.continuation or best) }
+	M.ApiHealth.sfFail = 0; M.ApiHealth.lastSource = "Stockfish v2"; M.ApiHealth.lastOkAt = os.time()
+	return { best = best, cp = cp, eval = isM and ("M" .. mp) or string.format("%+.1f", cp), isMate = isM, depth = d, source = "Stockfish v2", pv = (data.continuation and data.continuation ~= "" and data.continuation or best) }
 end
 
 local function queryLichess(fen)
 	if not CFG.USE_LICHESS_FALLBACK then return nil end
 	local body = httpGet("https://lichess.org/api/cloud-eval?fen=" .. Http:UrlEncode(fen) .. "&multiPv=3")
-	if not body then return nil end
+	if not body then M.ApiHealth.lcFail += 1; return nil end
 	local ok, d = pcall(Http.JSONDecode, Http, body)
-	if not ok or type(d) ~= "table" or type(d.pvs) ~= "table" or #d.pvs == 0 then return nil end
+	if not ok or type(d) ~= "table" or type(d.pvs) ~= "table" or #d.pvs == 0 then M.ApiHealth.lcFail += 1; return nil end
 	local top = d.pvs[1]
 	local mv = {}; for s in (top.moves or ""):gmatch("%S+") do mv[#mv + 1] = s; if #mv >= 6 then break end end
-	if #mv == 0 then return nil end
+	if #mv == 0 then M.ApiHealth.lcFail += 1; return nil end
 	local isM = top.mate ~= nil
 	local cp = isM and ((top.mate >= 0) and 99 or -99) or ((tonumber(top.cp) or 0) / 100)
+	M.ApiHealth.lcFail = 0; M.ApiHealth.lastSource = "Lichess Cloud"; M.ApiHealth.lastOkAt = os.time()
 	return { best = mv[1], cp = cp, eval = isM and ("M" .. top.mate) or string.format("%+.1f", cp), isMate = isM, depth = tonumber(d.depth) or 30, source = "Lichess Cloud", pv = table.concat(mv, " ") }
 end
 
 local function queryChessDB(fen, bs)
 	local body = httpGet("https://www.chessdb.cn/cdb.php?action=querybest&board=" .. Http:UrlEncode(fen))
-	if not body then return nil end
+	if not body then M.ApiHealth.cdbFail += 1; return nil end
 	local uci = body:match("move:([a-h][1-8][a-h][1-8][qrbn]?)")
-	if not uci or #uci < 4 then return nil end
+	if not uci or #uci < 4 then M.ApiHealth.cdbFail += 1; return nil end
 	local nb = bs and BU.applyUci(bs, uci)
 	local sc = nb and M.MiniEngine.search(nb, 2, 2200, 0.22)
 	local cp = sc and sc.cp or 0
+	M.ApiHealth.cdbFail = 0; M.ApiHealth.lastSource = "ChessDB GM"; M.ApiHealth.lastOkAt = os.time()
 	return { best = uci, cp = cp, eval = string.format("%+.1f", cp), isMate = sc and sc.isMate or false, depth = 22, source = "ChessDB GM", pv = uci }
 end
 
