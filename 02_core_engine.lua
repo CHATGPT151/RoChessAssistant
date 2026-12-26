@@ -1,4 +1,4 @@
--- 02_core_engine.lua
+-- 02_core_engine.lua (v18.5 GM Engine: Iterative Deepening + Quiescence + Positional Eval)
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local M = assert(env.RoChessMod, "Load 01_config_badges.lua terlebih dahulu")
 local Engine, App = M.Engine, M.App
@@ -6,7 +6,7 @@ local Engine, App = M.Engine, M.App
 local PIECE_MAP = { P=1, N=2, B=3, R=4, Q=5, K=6, p=-1, n=-2, b=-3, r=-4, q=-5, k=-6 }
 local PIECE_CHR = { [1]="P",[2]="N",[3]="B",[4]="R",[5]="Q",[6]="K",[-1]="p",[-2]="n",[-3]="b",[-4]="r",[-5]="q",[-6]="k",[0]="." }
 local PIECE_VAL = { [0]=0,[1]=1,[2]=3,[3]=3,[4]=5,[5]=9,[6]=0 }
-local PIECE_CP  = { [0]=0,[1]=100,[2]=320,[3]=335,[4]=500,[5]=900,[6]=20000 }
+local PIECE_CP  = { [0]=0,[1]=100,[2]=325,[3]=340,[4]=500,[5]=920,[6]=20000 }
 local FILES     = { "a","b","c","d","e","f","g","h" }
 local KNIGHT_D  = { {1,2},{2,1},{2,-1},{1,-2},{-1,-2},{-2,-1},{-2,1},{-1,2} }
 local KING_D    = { {-1,-1},{0,-1},{1,-1},{-1,0},{1,0},{-1,1},{0,1},{1,1} }
@@ -96,8 +96,8 @@ function BU.toFen(bs)
 end
 
 function BU.getAttackers(bs, sq, by)
-	local list, tf, tr, g = {}, 0, 0, bs.board
-	tf, tr = BU.sqToFR(sq)
+	local list, g = {}, bs.board
+	local tf, tr = BU.sqToFR(sq)
 	local pr = tr - by
 	if pr>=1 and pr<=8 then
 		if tf>1 and g[(pr-1)*8+(tf-1)]==by then list[#list+1]=(pr-1)*8+(tf-1) end
@@ -184,7 +184,7 @@ local function pushLegal(bs, list, fSq, tSq, promo)
 	end
 end
 
-function BU.genLegal(bs)
+function BU.genLegal(bs, capturesOnly)
 	local list, side, g = {}, bs.side, bs.board
 	for sq = 1, 64 do
 		local p = g[sq]
@@ -193,13 +193,18 @@ function BU.genLegal(bs)
 			if pt == 1 then
 				local nr = r + side
 				if nr>=1 and nr<=8 then
-					local oSq = (nr-1)*8+f
-					if g[oSq]==0 then
-						if nr==8 or nr==1 then pushLegal(bs,list,sq,oSq,"q"); pushLegal(bs,list,sq,oSq,"n")
-						else
-							pushLegal(bs,list,sq,oSq,nil)
-							if r==(side==1 and 2 or 7) and g[(r+2*side-1)*8+f]==0 then pushLegal(bs,list,sq,(r+2*side-1)*8+f,nil) end
+					if not capturesOnly then
+						local oSq = (nr-1)*8+f
+						if g[oSq]==0 then
+							if nr==8 or nr==1 then pushLegal(bs,list,sq,oSq,"q"); pushLegal(bs,list,sq,oSq,"n")
+							else
+								pushLegal(bs,list,sq,oSq,nil)
+								if r==(side==1 and 2 or 7) and g[(r+2*side-1)*8+f]==0 then pushLegal(bs,list,sq,(r+2*side-1)*8+f,nil) end
+							end
 						end
+					elseif nr==8 or nr==1 then
+						local oSq = (nr-1)*8+f
+						if g[oSq]==0 then pushLegal(bs,list,sq,oSq,"q") end
 					end
 					for _, df in ipairs({-1,1}) do
 						local nf = f+df
@@ -215,7 +220,12 @@ function BU.genLegal(bs)
 			elseif pt == 2 then
 				for _, d in ipairs(KNIGHT_D) do
 					local nf, nr = f+d[1], r+d[2]
-					if nf>=1 and nf<=8 and nr>=1 and nr<=8 and g[(nr-1)*8+nf]*side<=0 then pushLegal(bs,list,sq,(nr-1)*8+nf,nil) end
+					if nf>=1 and nf<=8 and nr>=1 and nr<=8 then
+						local occ = g[(nr-1)*8+nf]
+						if (capturesOnly and occ*side<0) or (not capturesOnly and occ*side<=0) then
+							pushLegal(bs,list,sq,(nr-1)*8+nf,nil)
+						end
+					end
 				end
 			elseif pt>=3 and pt<=5 then
 				local dirs = (pt==3) and BISHOP_D or ((pt==4) and ROOK_D or QUEEN_D)
@@ -223,17 +233,26 @@ function BU.genLegal(bs)
 					local nf, nr = f+d[1], r+d[2]
 					while nf>=1 and nf<=8 and nr>=1 and nr<=8 do
 						local tSq, occ = (nr-1)*8+nf, g[(nr-1)*8+nf]
-						if occ==0 then pushLegal(bs,list,sq,tSq,nil)
-						else if occ*side<0 then pushLegal(bs,list,sq,tSq,nil) end; break end
+						if occ==0 then
+							if not capturesOnly then pushLegal(bs,list,sq,tSq,nil) end
+						else
+							if occ*side<0 then pushLegal(bs,list,sq,tSq,nil) end
+							break
+						end
 						nf+=d[1]; nr+=d[2]
 					end
 				end
 			elseif pt == 6 then
 				for _, d in ipairs(KING_D) do
 					local nf, nr = f+d[1], r+d[2]
-					if nf>=1 and nf<=8 and nr>=1 and nr<=8 and g[(nr-1)*8+nf]*side<=0 then pushLegal(bs,list,sq,(nr-1)*8+nf,nil) end
+					if nf>=1 and nf<=8 and nr>=1 and nr<=8 then
+						local occ = g[(nr-1)*8+nf]
+						if (capturesOnly and occ*side<0) or (not capturesOnly and occ*side<=0) then
+							pushLegal(bs,list,sq,(nr-1)*8+nf,nil)
+						end
+					end
 				end
-				if not BU.inCheck(bs, side) then
+				if not capturesOnly and not BU.inCheck(bs, side) then
 					if side==1 and sq==5 then
 						if bs.cWK and g[6]==0 and g[7]==0 and g[8]==4 and not BU.isAttacked(bs,6,-1) and not BU.isAttacked(bs,7,-1) then pushLegal(bs,list,5,7,nil) end
 						if bs.cWQ and g[4]==0 and g[3]==0 and g[2]==0 and g[1]==4 and not BU.isAttacked(bs,4,-1) and not BU.isAttacked(bs,3,-1) then pushLegal(bs,list,5,3,nil) end
@@ -269,7 +288,6 @@ function BU.pretty(bs, uci)
 	return s
 end
 
--- Adapter aman ke RoChess
 M.Adapter = {
 	getFen = function(sess)
 		if not sess or not sess.engine then return nil end
@@ -295,108 +313,197 @@ M.Adapter = {
 	end,
 }
 
--- Mini-Engine lokal + Trap Scanner
-local PST_P = {0,0,0,0,0,0,0,0, 5,10,10,-20,-20,10,10,5, 5,-5,-10,0,0,-10,-5,5, 0,0,0,22,22,0,0,0, 5,5,10,28,28,10,5,5, 10,10,20,32,32,20,10,10, 50,50,50,50,50,50,50,50, 0,0,0,0,0,0,0,0}
-local PST_N = {-50,-40,-30,-30,-30,-30,-40,-50,-40,-20,0,5,5,0,-20,-40,-30,5,14,18,18,14,5,-30,-30,5,18,24,24,18,5,-30,-30,5,18,24,24,18,5,-30,-30,5,14,18,18,14,5,-30,-40,-20,0,0,0,0,-20,-40,-50,-40,-30,-30,-30,-30,-40,-50}
-local PST_B = {-20,-10,-10,-10,-10,-10,-10,-20,-10,5,0,0,0,0,5,-10,-10,10,10,10,10,10,10,-10,-10,0,12,14,14,12,0,-10,-10,5,8,14,14,8,5,-10,-10,0,8,10,10,8,0,-10,-10,5,0,0,0,0,5,-10,-20,-10,-10,-10,-10,-10,-10,-20}
-local PST_R = {0,0,4,8,8,4,0,0,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,8,12,12,12,12,12,12,8,0,0,0,2,2,0,0,0}
-local PST_Q = {-20,-10,-10,-5,-5,-10,-10,-20,-10,0,0,0,0,0,0,-10,-10,0,5,5,5,5,0,-10,-5,0,5,6,6,5,0,-5,-5,0,5,6,6,5,0,-5,-10,0,5,5,5,5,0,-10,-10,0,0,0,0,0,0,-10,-20,-10,-10,-5,-5,-10,-10,-20}
+-- ============================================================================
+-- GRANDMASTER MINI-ENGINE (Iterative Deepening + Quiescence + Positional Eval)
+-- ============================================================================
+local PST_P = {0,0,0,0,0,0,0,0, 5,10,10,-22,-22,10,10,5, 5,-4,-10,0,0,-10,-4,5, 0,0,0,26,26,0,0,0, 5,5,12,30,30,12,5,5, 12,12,24,36,36,24,12,12, 55,55,55,55,55,55,55,55, 0,0,0,0,0,0,0,0}
+local PST_N = {-50,-40,-30,-30,-30,-30,-40,-50,-40,-20,0,6,6,0,-20,-40,-30,6,14,20,20,14,6,-30,-30,6,20,26,26,20,6,-30,-30,6,20,26,26,20,6,-30,-30,6,14,20,20,14,6,-30,-40,-20,0,0,0,0,-20,-40,-50,-40,-30,-30,-30,-30,-40,-50}
+local PST_B = {-20,-10,-10,-10,-10,-10,-10,-20,-10,6,0,0,0,0,6,-10,-10,10,10,12,12,10,10,-10,-10,0,14,16,16,14,0,-10,-10,6,10,16,16,10,6,-10,-10,0,10,12,12,10,0,-10,-10,6,0,0,0,0,6,-10,-20,-10,-10,-10,-10,-10,-10,-20}
+local PST_R = {0,0,6,10,10,6,0,0,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,10,14,14,14,14,14,14,10,0,0,0,4,4,0,0,0}
+local PST_Q = {-20,-10,-10,-5,-5,-10,-10,-20,-10,0,0,0,0,0,0,-10,-10,0,6,6,6,6,0,-10,-5,0,6,8,8,6,0,-5,-5,0,6,8,8,6,0,-5,-10,0,6,6,6,6,0,-10,-10,0,0,0,0,0,0,-10,-20,-10,-10,-5,-5,-10,-10,-20}
+local PST_K_MID = {20,30,10,0,0,10,30,20, 20,20,0,0,0,0,20,20, -10,-20,-20,-20,-20,-20,-20,-10, -20,-30,-30,-40,-40,-30,-30,-20, -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30}
+local PST_K_END = {-50,-30,-30,-30,-30,-30,-30,-50, -30,-30,0,0,0,0,-30,-30, -30,-10,20,30,30,20,-10,-30, -30,-10,30,42,42,30,-10,-30, -30,-10,30,42,42,30,-10,-30, -30,-10,20,30,30,20,-10,-30, -30,-20,-10,0,0,-10,-20,-30, -50,-40,-30,-20,-20,-30,-40,-50}
 local PST_MAP = { [1]=PST_P, [2]=PST_N, [3]=PST_B, [4]=PST_R, [5]=PST_Q }
 
 local ME = {}
 M.MiniEngine = ME
 
 function ME.eval(bs)
-	local s, wB, bB = 0, 0, 0
+	local s, wB, bB, nonPawn = 0, 0, 0, 0
+	local g = bs.board
 	for sq = 1, 64 do
-		local p = bs.board[sq]
+		local p = g[sq]
 		if p ~= 0 then
-			local side, pt = (p>0) and 1 or -1, math.abs(p)
-			local f, r = BU.sqToFR(sq)
-			local idx = (side==1) and ((r-1)*8+f) or ((8-r)*8+f)
-			if pt == 3 then if side==1 then wB+=1 else bB+=1 end end
-			if pt < 6 then s += side * (PIECE_CP[pt] + (PST_MAP[pt][idx] or 0)) end
+			local pt = math.abs(p)
+			if pt == 2 or pt == 3 then nonPawn += 1 elseif pt == 4 then nonPawn += 2 elseif pt == 5 then nonPawn += 4 end
 		end
 	end
-	if wB>=2 then s+=32 end; if bB>=2 then s-=32 end
+	local isEndgame = (nonPawn <= 10)
+
+	for sq = 1, 64 do
+		local p = g[sq]
+		if p ~= 0 then
+			local side, pt = (p > 0) and 1 or -1, math.abs(p)
+			local f, r = BU.sqToFR(sq)
+			local idx = (side == 1) and ((r - 1) * 8 + f) or ((8 - r) * 8 + f)
+			if pt == 3 then if side == 1 then wB += 1 else bB += 1 end end
+			if pt == 6 then
+				local ktbl = isEndgame and PST_K_END or PST_K_MID
+				s += side * (ktbl[idx] or 0)
+			else
+				s += side * (PIECE_CP[pt] + (PST_MAP[pt][idx] or 0))
+				-- Bonus passed pawn sederhana
+				if pt == 1 then
+					local passed = true
+					for rr = r + side, (side == 1 and 8 or 1), side do
+						for df = -1, 1 do
+							local ff = f + df
+							if ff >= 1 and ff <= 8 and g[(rr - 1) * 8 + ff] == -side then
+								passed = false; break
+							end
+						end
+						if not passed then break end
+					end
+					if passed then
+						local adv = (side == 1) and r or (9 - r)
+						s += side * (adv * adv * 4)
+					end
+				end
+			end
+		end
+	end
+	if wB >= 2 then s += 38 end
+	if bB >= 2 then s -= 38 end
 	return s * bs.side
 end
 
-local function ord(m)
-	table.sort(m, function(a,b)
-		local sa = (a.captured~=0 and (1000+PIECE_CP[math.abs(a.captured)]*10-PIECE_CP[math.abs(a.moving)]) or 0) + (a.promo and 900 or 0)
-		local sb = (b.captured~=0 and (1000+PIECE_CP[math.abs(b.captured)]*10-PIECE_CP[math.abs(b.moving)]) or 0) + (b.promo and 900 or 0)
+local function ord(m, bestHint)
+	table.sort(m, function(a, b)
+		local sa = (a.uci == bestHint and 50000 or 0)
+			+ (a.captured ~= 0 and (10000 + PIECE_CP[math.abs(a.captured)] * 10 - PIECE_CP[math.abs(a.moving)]) or 0)
+			+ (a.promo and 9000 or 0)
+			+ (a.isCastle and 200 or 0)
+		local sb = (b.uci == bestHint and 50000 or 0)
+			+ (b.captured ~= 0 and (10000 + PIECE_CP[math.abs(b.captured)] * 10 - PIECE_CP[math.abs(b.moving)]) or 0)
+			+ (b.promo and 9000 or 0)
+			+ (b.isCastle and 200 or 0)
 		return sa > sb
 	end)
 end
 
-local function ab(bs, d, alpha, beta, cnt)
+-- Quiescence Search: menghitung semua tangkapan sampai papan tenang (anti-blunder!)
+local function qsearch(bs, alpha, beta, cnt, qDepth)
 	cnt.n += 1
-	if d<=0 or cnt.n>cnt.max then return ME.eval(bs) end
-	local mv = BU.genLegal(bs)
-	if #mv==0 then return BU.inCheck(bs, bs.side) and (-19000-d) or 0 end
-	ord(mv)
+	local stand = ME.eval(bs)
+	if stand >= beta then return beta end
+	if stand > alpha then alpha = stand end
+	if qDepth <= 0 or cnt.n > cnt.max or os.clock() > cnt.deadline then return stand end
+
+	local caps = BU.genLegal(bs, true)
+	if #caps == 0 then return stand end
+	ord(caps, nil)
+	for _, m in ipairs(caps) do
+		local nb = BU.applyUci(bs, m.uci)
+		if nb then
+			local sc = -qsearch(nb, -beta, -alpha, cnt, qDepth - 1)
+			if sc >= beta then return beta end
+			if sc > alpha then alpha = sc end
+		end
+	end
+	return alpha
+end
+
+local function ab(bs, d, alpha, beta, cnt, ply)
+	cnt.n += 1
+	if cnt.n > cnt.max or os.clock() > cnt.deadline then
+		cnt.aborted = true
+		return ME.eval(bs)
+	end
+	if d <= 0 then return qsearch(bs, alpha, beta, cnt, 4) end
+
+	local mv = BU.genLegal(bs, false)
+	if #mv == 0 then
+		return BU.inCheck(bs, bs.side) and (-25000 + ply) or 0
+	end
+	ord(mv, nil)
 	local best = -30000
 	for _, m in ipairs(mv) do
 		local nb = BU.applyUci(bs, m.uci)
 		if nb then
-			local sc = -ab(nb, d-1, -beta, -alpha, cnt)
-			if sc>best then best=sc end; if sc>alpha then alpha=sc end
-			if alpha>=beta then break end
+			local sc = -ab(nb, d - 1, -beta, -alpha, cnt, ply + 1)
+			if cnt.aborted then return best end
+			if sc > best then best = sc end
+			if sc > alpha then alpha = sc end
+			if alpha >= beta then break end
 		end
 	end
 	return best
 end
 
-function ME.search(bs, depth, maxNodes)
-	local mv = bs and BU.genLegal(bs)
-	if not mv or #mv==0 then return nil end
-	ord(mv)
-	local cnt, bestM, bestS = { n=0, max=maxNodes or 2500 }, mv[1].uci, -30000
-	for _, m in ipairs(mv) do
-		local nb = BU.applyUci(bs, m.uci)
-		if nb then
-			local sc = -ab(nb, (depth or 2)-1, -30000, -bestS, cnt)
-			if sc>bestS then bestS=sc; bestM=m.uci end
-			if cnt.n>cnt.max then break end
+function ME.search(bs, maxDepth, maxNodes, timeBudget)
+	local mv = bs and BU.genLegal(bs, false)
+	if not mv or #mv == 0 then return nil end
+	local bestM, bestS, doneDepth = mv[1].uci, -30000, 1
+	local deadline = os.clock() + (timeBudget or 0.95)
+	local nodeCap = maxNodes or 14000
+
+	for d = 1, (maxDepth or 3) do
+		ord(mv, bestM)
+		local cnt = { n = 0, max = nodeCap, deadline = deadline, aborted = false }
+		local curBestM, curBestS = mv[1].uci, -30000
+		for _, m in ipairs(mv) do
+			local nb = BU.applyUci(bs, m.uci)
+			if nb then
+				local sc = -ab(nb, d - 1, -30000, -curBestS, cnt, 1)
+				if cnt.aborted then break end
+				if sc > curBestS then curBestS = sc; curBestM = m.uci end
+			end
+		end
+		if not cnt.aborted then
+			bestM, bestS, doneDepth = curBestM, curBestS, d
+			if math.abs(bestS) >= 24000 then break end
+		else
+			break
 		end
 	end
+
 	local cp = (bestS * bs.side) / 100
-	local isM = math.abs(bestS) >= 18500
-	return { best=bestM, pv=bestM, cp=cp, eval=isM and (cp>0 and "M+" or "M-") or string.format("%+.1f",cp), isMate=isM, depth=depth or 2, source="Local" }
+	local isM = math.abs(bestS) >= 24000
+	return {
+		best = bestM, pv = bestM, cp = cp,
+		eval = isM and (cp > 0 and "M+" or "M-") or string.format("%+.1f", cp),
+		isMate = isM, depth = doneDepth, source = "Local GM",
+	}
 end
 
 function ME.scanTrap(bs, uci)
-	if not bs or not uci or #uci<4 then return nil end
+	if not bs or not uci or #uci < 4 then return nil end
 	local nb, meta = BU.applyUci(bs, uci)
 	if not nb or not meta then return nil end
-	local opp = BU.genLegal(nb)
+	local opp = BU.genLegal(nb, false)
 	local baits = {}
 	for _, om in ipairs(opp) do
-		if om.captured~=0 and (om.toSq==meta.toSq or PIECE_VAL[math.abs(om.captured)]>=1) then baits[#baits+1]=om end
+		if om.captured ~= 0 and (om.toSq == meta.toSq or PIECE_VAL[math.abs(om.captured)] >= 1) then
+			baits[#baits + 1] = om
+		end
 	end
-	if #baits==0 then return nil end
-	ord(baits)
+	if #baits == 0 then return nil end
+	ord(baits, nil)
 	local best
 	for i = 1, math.min(#baits, 4) do
 		local bm = baits[i]
 		local ab2 = BU.applyUci(nb, bm.uci)
-		local rep = ab2 and ME.search(ab2, 2, 950)
+		local rep = ab2 and ME.search(ab2, 2, 2800, 0.25)
 		if rep then
 			local adv = rep.cp * meta.side
-			if adv>=2.2 or rep.isMate then
-				local sc = rep.isMate and 98 or math.clamp(math.floor(45+adv*11), 50, 96)
-				if not best or sc>best.score then
+			if adv >= 2.2 or rep.isMate then
+				local sc = rep.isMate and 98 or math.clamp(math.floor(45 + adv * 11), 50, 96)
+				if not best or sc > best.score then
 					best = {
 						score = sc, baitMove = bm.uci, punishMove = rep.best, adv = adv, isMate = rep.isMate,
-						-- Semua kotak yang menjadi alasan trap muncul!
-						squares = {
-							uci:sub(1,2), uci:sub(3,4),
-							bm.uci:sub(1,2), bm.uci:sub(3,4),
-							rep.best:sub(3,4),
-						},
+						squares = { uci:sub(1,2), uci:sub(3,4), bm.uci:sub(1,2), bm.uci:sub(3,4), rep.best:sub(3,4) },
 						note = rep.isMate
-							and ("TRAP SKAKMAT: "..bm.uci.." -> "..rep.best)
+							and ("TRAP SKAKMAT: " .. bm.uci .. " -> " .. rep.best)
 							or string.format("Umpan %s -> %s (%+.1f)", bm.uci, rep.best, adv),
 					}
 				end
@@ -406,7 +513,6 @@ function ME.scanTrap(bs, uci)
 	return best
 end
 
--- Pembukaan inti ringkas (0 ms)
 M.Book = {
 	["rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -"] = { eco="A00", name="Posisi Awal", best="e2e4", eval="+0.3", cp=0.3, risk="Aman" },
 	["rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3"] = { eco="B00", name="King's Pawn", best="e7e5", eval="+0.3", cp=0.3, risk="Aman" },
@@ -426,7 +532,6 @@ M.Book = {
 }
 function M.lookupBook(fen) return fen and M.Book[BU.normFen(fen)] or nil end
 
--- Analytics Win% & Akurasi
 M.Analytics = {
 	toWin = function(cp, isMate, side)
 		if isMate then return (cp>0) and 100 or ((cp<0) and 0 or (side==1 and 100 or 0)) end
