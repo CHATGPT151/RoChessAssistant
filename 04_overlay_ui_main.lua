@@ -1,4 +1,4 @@
--- 04_overlay_ui_main.lua (Fixed Inset Alignment + Cleaner Highlights)
+-- 04_overlay_ui_main.lua (v18.6 Full: Distinct Geometric Markers + Clean Minimal UI)
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local M = assert(env.RoChessMod, "Load 01, 02 & 03 terlebih dahulu")
 local S, CFG, App, Engine = M.Services, M.CFG, M.App, M.Engine
@@ -16,7 +16,7 @@ local function playSfx(kind)
 end
 
 -- ============================================================================
--- OVERLAY: FULL-SQUARE COLOR HIGHLIGHT + BADGE PRESISI
+-- OVERLAY: DISTINCT GEOMETRIC HIGHLIGHTS + BADGE PRESISI
 -- ============================================================================
 local Overlay = {
 	gui = nil,
@@ -51,7 +51,6 @@ local function sqGeo(alg)
 	local rank = (tonumber(alg:sub(2, 2)) or 1) - 1
 	if file < 0 or file > 7 or rank < 0 or rank > 7 then return nil end
 
-	-- Samakan IgnoreGuiInset & ScreenInsets dengan ScreenGui papan RoChess
 	local bg = root:FindFirstAncestorOfClass("ScreenGui")
 	if bg then
 		if Overlay.gui.IgnoreGuiInset ~= bg.IgnoreGuiInset then
@@ -64,7 +63,6 @@ local function sqGeo(alg)
 		end)
 	end
 
-	-- Selisih relatif ke Overlay.gui agar 100% bebas offset Topbar / Inset
 	local relX = root.AbsolutePosition.X - Overlay.gui.AbsolutePosition.X
 	local relY = root.AbsolutePosition.Y - Overlay.gui.AbsolutePosition.Y
 
@@ -97,24 +95,121 @@ local function clearList(list)
 	end
 end
 
-local function addSquareBox(list, alg, color, bgTrans, thick, pad, zIdx)
+-- Helper buat 4 siku penjepit di sudut (ciri khas kotak YANG MAU DIGERAKKAN)
+local function addCornerBrackets(parent, col, thick, len, zIdx)
+	local corners = {
+		{ UDim2.fromOffset(0, 0),         UDim2.fromOffset(len, thick) },
+		{ UDim2.fromOffset(0, 0),         UDim2.fromOffset(thick, len) },
+		{ UDim2.new(1, -len, 0, 0),       UDim2.fromOffset(len, thick) },
+		{ UDim2.new(1, -thick, 0, 0),     UDim2.fromOffset(thick, len) },
+		{ UDim2.new(0, 0, 1, -thick),     UDim2.fromOffset(len, thick) },
+		{ UDim2.new(0, 0, 1, -len),       UDim2.fromOffset(thick, len) },
+		{ UDim2.new(1, -len, 1, -thick),  UDim2.fromOffset(len, thick) },
+		{ UDim2.new(1, -thick, 1, -len),  UDim2.fromOffset(thick, len) },
+	}
+	for _, c in ipairs(corners) do
+		local bar = Instance.new("Frame", parent)
+		bar.Position = c[1]
+		bar.Size = c[2]
+		bar.BackgroundColor3 = col
+		bar.BorderSizePixel = 0
+		bar.ZIndex = zIdx
+	end
+end
+
+-- Buat kotak dengan ciri khas peran (origin / dest / reason) & pemilik
+local function addDistinctBox(list, alg, role, badgeCol, ownerCol, isMe, zIdx, miniSym)
 	local g = sqGeo(alg); if not g then return end
+	local pad = (role == "dest") and 1 or ((role == "origin") and 3 or 2)
+
 	local f = Instance.new("Frame")
 	f.Size = UDim2.fromOffset(g.w - pad * 2, g.h - pad * 2)
 	f.Position = UDim2.fromOffset(g.sx + pad, g.sy + pad)
-	f.BackgroundColor3 = color
-	f.BackgroundTransparency = bgTrans
+	f.BackgroundColor3 = badgeCol
 	f.BorderSizePixel = 0
 	f.ZIndex = zIdx
 	f.Parent = Overlay.gui
-	Instance.new("UICorner", f).CornerRadius = UDim.new(0, 3)
-	if thick > 0 then
+
+	if role == "origin" then
+		-- 1. YANG MAU DIGERAKKAN: Sangat transparan + 4 siku penjepit
+		f.BackgroundTransparency = 0.90
+		addCornerBrackets(f, ownerCol, 2.4, math.clamp(math.floor(g.minDim * 0.24), 9, 16), zIdx + 2)
+		addCornerBrackets(f, badgeCol, 1.2, math.clamp(math.floor(g.minDim * 0.16), 6, 11), zIdx + 3)
+
+	elseif role == "dest" then
+		-- 2. TUJUAN GERAK: Transparan sedang + bingkai ganda tegas (owner + warna badge)
+		f.BackgroundTransparency = 0.72
+		Instance.new("UICorner", f).CornerRadius = UDim.new(0, 5)
+		local outer = Instance.new("UIStroke", f)
+		outer.Color = ownerCol
+		outer.Thickness = 2.6
+		outer.Transparency = 0.08
+
+		local inner = Instance.new("Frame", f)
+		inner.Size = UDim2.new(1, -6, 1, -6)
+		inner.Position = UDim2.fromOffset(3, 3)
+		inner.BackgroundTransparency = 1
+		inner.BorderSizePixel = 0
+		inner.ZIndex = zIdx + 1
+		Instance.new("UICorner", inner).CornerRadius = UDim.new(0, 4)
+		local ist = Instance.new("UIStroke", inner)
+		ist.Color = badgeCol
+		ist.Thickness = 1.6
+		ist.Transparency = 0.15
+
+	else
+		-- 3. ALASAN / TARGET: Transparan + garis tipis + strip pemilik + berlian + simbol mini
+		f.BackgroundTransparency = 0.80
+		Instance.new("UICorner", f).CornerRadius = UDim.new(0, 3)
 		local st = Instance.new("UIStroke", f)
-		st.Color = color
-		st.Thickness = thick
-		st.Transparency = 0.12
+		st.Color = badgeCol
+		st.Thickness = 1.6
+		st.Transparency = 0.22
+
+		local strip = Instance.new("Frame", f)
+		strip.Size = UDim2.new(1, 0, 0, 3)
+		strip.Position = isMe and UDim2.fromOffset(0, 0) or UDim2.new(0, 0, 1, -3)
+		strip.BackgroundColor3 = ownerCol
+		strip.BackgroundTransparency = 0.15
+		strip.BorderSizePixel = 0
+		strip.ZIndex = zIdx + 2
+
+		local dia = Instance.new("Frame", f)
+		dia.Size = UDim2.fromOffset(9, 9)
+		dia.Position = isMe and UDim2.fromOffset(4, 5) or UDim2.new(0, 4, 1, -14)
+		dia.BackgroundColor3 = badgeCol
+		dia.BorderSizePixel = 0
+		dia.Rotation = 45
+		dia.ZIndex = zIdx + 3
+		local dst = Instance.new("UIStroke", dia)
+		dst.Color = ownerCol
+		dst.Thickness = 1.2
+
+		if miniSym and miniSym ~= "" then
+			local lbl = Instance.new("TextLabel", f)
+			lbl.Size = UDim2.fromOffset(26, 12)
+			lbl.Position = isMe and UDim2.fromOffset(16, 4) or UDim2.new(0, 16, 1, -16)
+			lbl.BackgroundTransparency = 1
+			lbl.Font = Enum.Font.GothamBlack
+			lbl.TextSize = 9
+			lbl.TextXAlignment = Enum.TextXAlignment.Left
+			lbl.TextColor3 = ownerCol
+			lbl.TextStrokeColor3 = Color3.new(0, 0, 0)
+			lbl.TextStrokeTransparency = 0.35
+			lbl.Text = miniSym
+			lbl.ZIndex = zIdx + 3
+		end
 	end
+
 	list[#list + 1] = { inst = f, alg = alg, pad = pad }
+	return list[#list]
+end
+
+local function reasonCode(badge)
+	if not badge then return "!" end
+	local sym = M.getBadgeSymbol(badge) or badge.alt or "!"
+	if #sym > 3 then sym = badge.alt or sym:sub(1, 2) end
+	return sym
 end
 
 function Overlay.showSquareHighlights(squares, badge, slotTag)
@@ -125,15 +220,19 @@ function Overlay.showSquareHighlights(squares, badge, slotTag)
 			table.remove(Overlay.highlights, i)
 		end
 	end
+
+	local isMe = (slotTag == "me")
+	local ownerCol = isMe and Color3.fromRGB(255, 255, 248) or Color3.fromRGB(24, 22, 30)
+	local rCode = reasonCode(badge)
+
 	local seen = {}
-	for _, alg in ipairs(squares) do
+	for idx, alg in ipairs(squares) do
 		if alg and not seen[alg] then
 			seen[alg] = true
-			local prevLen = #Overlay.highlights
-			addSquareBox(Overlay.highlights, alg, badge.color, 0.68, 1.8, 1, slotTag == "me" and 10 or 9)
-			if #Overlay.highlights > prevLen then
-				Overlay.highlights[#Overlay.highlights].tag = slotTag
-			end
+			local role = (idx == 1) and "origin" or ((idx == 2) and "dest" or "reason")
+			local zIdx = (role == "dest") and (isMe and 11 or 10) or (isMe and 10 or 9)
+			local entry = addDistinctBox(Overlay.highlights, alg, role, badge.color, ownerCol, isMe, zIdx, rCode)
+			if entry then entry.tag = slotTag end
 		end
 	end
 end
@@ -147,7 +246,7 @@ function Overlay.placeBadge(slotKey, uci, badge, isWhite)
 		local c = Instance.new("Frame")
 		c.BorderSizePixel = 0; c.ZIndex = 25; c.Parent = Overlay.gui
 		Instance.new("UICorner", c).CornerRadius = UDim.new(1, 0)
-		local ring = Instance.new("UIStroke", c); ring.Thickness = 1.6
+		local ring = Instance.new("UIStroke", c); ring.Thickness = 1.8
 		local lbl = Instance.new("TextLabel", c)
 		lbl.Size = UDim2.fromScale(1, 1); lbl.Position = UDim2.fromOffset(0, -1)
 		lbl.BackgroundTransparency = 1; lbl.Font = Enum.Font.GothamBlack; lbl.ZIndex = 26
@@ -169,14 +268,18 @@ function Overlay.updateRings(bs, scan)
 	clearList(Overlay.rings)
 	if not bs then return end
 	if CFG.SHOW_CHECK_RING then
-		if BU.inCheck(bs, 1) and bs.wKing then addSquareBox(Overlay.rings, BU.sqToAlg(bs.wKing), Color3.fromRGB(255, 48, 48), 0.72, 2.4, 2, 12) end
-		if BU.inCheck(bs, -1) and bs.bKing then addSquareBox(Overlay.rings, BU.sqToAlg(bs.bKing), Color3.fromRGB(255, 48, 48), 0.72, 2.4, 2, 12) end
+		if BU.inCheck(bs, 1) and bs.wKing then
+			addDistinctBox(Overlay.rings, BU.sqToAlg(bs.wKing), "dest", Color3.fromRGB(255, 48, 48), Color3.fromRGB(255, 230, 230), true, 13, "+")
+		end
+		if BU.inCheck(bs, -1) and bs.bKing then
+			addDistinctBox(Overlay.rings, BU.sqToAlg(bs.bKing), "dest", Color3.fromRGB(255, 48, 48), Color3.fromRGB(255, 230, 230), true, 13, "+")
+		end
 	end
 	if CFG.SHOW_HANGING_RING and scan then
 		local function mark(arr)
 			for i = 1, math.min(#arr, 2) do
 				local col = arr[i].undef and Color3.fromRGB(255, 168, 48) or Color3.fromRGB(245, 212, 82)
-				addSquareBox(Overlay.rings, arr[i].alg, col, 0.90, 1.8, 3, 11)
+				addDistinctBox(Overlay.rings, arr[i].alg, "reason", col, Color3.fromRGB(255, 248, 220), false, 12, arr[i].undef and "!" or "?")
 			end
 		end
 		mark(scan.hangW); mark(scan.hangB)
@@ -226,7 +329,7 @@ uiGui.DisplayOrder = 20
 uiGui.Parent = M.PlayerGui
 
 local main = Instance.new("Frame", uiGui)
-main.Size = UDim2.fromOffset(298, 224)
+main.Size = UDim2.fromOffset(298, 240)
 main.Position = UDim2.new(0.015, 0, 0.25, 0)
 main.BackgroundColor3 = CFG.THEME.BG
 main.BorderSizePixel = 0
@@ -279,6 +382,7 @@ local bScan = mkBtn(body, UDim2.fromOffset(34, 24), UDim2.fromOffset(258, 150), 
 local bDm   = mkBtn(body, UDim2.fromOffset(30, 20), UDim2.fromOffset(8, 178),  "D-", CFG.THEME.CARD_ALT, CFG.THEME.TEXT)
 local bDp   = mkBtn(body, UDim2.fromOffset(30, 20), UDim2.fromOffset(42, 178), "D+", CFG.THEME.CARD_ALT, CFG.THEME.TEXT)
 mkLbl(body, UDim2.new(1, -86, 0, 20), UDim2.fromOffset(78, 178), "RightShift: UI • End: Unload", CFG.THEME.MUTED, false, 8)
+mkLbl(body, UDim2.new(1, -16, 0, 14), UDim2.fromOffset(8, 198), "⌜⌝ = Asal • Bingkai Ganda = Tujuan • ◆ = Alasan", CFG.THEME.MUTED, false, 8)
 
 -- Drag window
 local conns, alive = {}, true
@@ -325,7 +429,7 @@ env.__RoChessAssistantCleanup = unload
 conns[#conns + 1] = btnClose.Activated:Connect(unload)
 conns[#conns + 1] = btnMin.Activated:Connect(function()
 	St.mini = not St.mini; body.Visible = not St.mini
-	main.Size = St.mini and UDim2.fromOffset(298, 28) or UDim2.fromOffset(298, 224)
+	main.Size = St.mini and UDim2.fromOffset(298, 28) or UDim2.fromOffset(298, 240)
 end)
 conns[#conns + 1] = bHint.Activated:Connect(function()
 	CFG.HINTS_ENABLED = not CFG.HINTS_ENABLED
@@ -502,5 +606,5 @@ task.spawn(function()
 	end
 end)
 
-print("[RoChess v18.0 Modular] Aktif | Aligned Full-Square Highlight")
+print("[RoChess v18.6 Modular] Aktif | Distinct Geometric Markers")
 return M
