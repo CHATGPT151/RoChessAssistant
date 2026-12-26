@@ -1,699 +1,684 @@
--- 02_core_engine.lua (v27.0 APEX-HYPERION: Native RoChess API + Anti-Draw Contempt + Aspiration PVS + King-Ring Attack + Anti-Blunder)
+-- 04_overlay_ui_main.lua (v28.0: Guaranteed UI Display, Full-Circle Badges, Native Arrow, Competitive Tabs)
 local env = (type(getgenv) == "function" and getgenv()) or _G
-local M = assert(env.RoChessMod, "Load 01_config_badges.lua terlebih dahulu")
-local CFG, App, Engine = M.CFG, M.App, M.Engine
+local M = assert(env.RoChessMod, "Load 01, 02 & 03 terlebih dahulu")
+local S, CFG, App, Engine = M.Services, M.CFG, M.App, M.Engine
+local BU, Ad = M.BoardUtil, M.Adapter
 
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local ChessFolder = ReplicatedStorage:FindFirstChild("Chess")
-local Bot = (M.Bot) or (ChessFolder and ChessFolder:FindFirstChild("Bot") and require(ChessFolder:WaitForChild("Bot"))) or nil
-
-local abs, max, min, clock = math.abs, math.max, math.min, os.clock
-local floor = math.floor
-
-local moveFrom  = Engine.moveFrom
-local moveTo    = Engine.moveTo
-local movePromo = Engine.movePromo
-local moveFlag  = Engine.moveFlag
-
-local PIECE_VAL = {
-	100,   -- PAWN
-	325,   -- KNIGHT
-	340,   -- BISHOP
-	505,   -- ROOK
-	980,   -- QUEEN
-	20000, -- KING
-}
-
--- ============================================================================
--- HELPER NATIVE ENGINE & EVALUASI AGRESIF
--- ============================================================================
-local function evalPos(pos, rootSide)
-	local score = 0
-	if Bot and type(Bot.evaluate) == "function" then
-		score = Bot.evaluate(pos)
+local function getGuiParent()
+	if type(gethui) == "function" then
+		local ok, h = pcall(gethui)
+		if ok and typeof(h) == "Instance" then return h end
 	end
+	return M.PlayerGui or S.Players.LocalPlayer:WaitForChild("PlayerGui")
+end
+local UI_PARENT = getGuiParent()
 
-	local b = pos.board
-	local s = pos.side
-	local myK = pos.kingSq and pos.kingSq[s]
-	local enK = pos.kingSq and pos.kingSq[-s]
-	local myKr, myKc, enKr, enKc
-	if myK then myKr, myKc = floor((myK - 1) / 8), (myK - 1) % 8 end
-	if enK then enKr, enKc = floor((enK - 1) / 8), (enK - 1) % 8 end
-
-	local aggBonus = 0
-	local safetyAdj = 0
-
-	for sq = 1, 64 do
-		local pc = b[sq]
-		if pc and pc ~= 0 then
-			local ps = (pc > 0) and 1 or -1
-			local pk = abs(pc)
-			if pk ~= 6 then
-				local v = PIECE_VAL[pk] or 0
-				local r, c = floor((sq - 1) / 8), (sq - 1) % 8
-
-				-- Anti-celah fatal: penalti bidak gantung (diserang tanpa penjaga)
-				if pos:isAttacked(sq, -ps) and not pos:isAttacked(sq, ps) then
-					if ps == s then
-						safetyAdj -= floor(v * 0.14)
-					else
-						aggBonus += floor(v * 0.24)
-					end
-				end
-
-				-- Tropism agresif: dorong bidak menyerang ke arah raja lawan
-				if pk >= 2 and pk <= 5 then
-					if ps == s and enKr then
-						local dist = abs(r - enKr) + abs(c - enKc)
-						local w = (pk == 5 and 5) or (pk == 4 and 3) or 2
-						aggBonus += (14 - dist) * w
-					elseif ps == -s and myKr then
-						local dist = abs(r - myKr) + abs(c - myKc)
-						local w = (pk == 5 and 5) or (pk == 4 and 3) or 2
-						safetyAdj -= (14 - dist) * w
-					end
-				end
-			end
-		end
+for _, oldName in ipairs({ "RoChessV24CompOverlay", "RoChessV24CompUI", "RoChessV28Overlay", "RoChessV28UI" }) do
+	local old1 = UI_PARENT:FindFirstChild(oldName)
+	if old1 then pcall(old1.Destroy, old1) end
+	if M.PlayerGui and M.PlayerGui ~= UI_PARENT then
+		local old2 = M.PlayerGui:FindFirstChild(oldName)
+		if old2 then pcall(old2.Destroy, old2) end
 	end
-
-	-- Contempt agresif: bias kuat menolak seri bagi sisi kita (rootSide)
-	local contempt = (CFG and CFG.ANTI_DRAW == false) and 0 or (CFG and CFG.CONTEMPT or 65)
-	local sideBias = 0
-	if rootSide then
-		sideBias = (s == rootSide) and contempt or -contempt
-	else
-		sideBias = contempt
-	end
-
-	return score + aggBonus + safetyAdj + sideBias
 end
 
-local function isDraw(pos)
-	return pos.halfmove >= 100
-		or pos:repetitionCount() >= 3
-		or pos:insufficientMaterial()
-end
-
-local function drawScoreFor(pos, rootSide)
-	if CFG and CFG.ANTI_DRAW == false then return 0 end
-	local penalty = CFG and CFG.DRAW_PENALTY or 120
-	-- Sisi kita diberi penalti agar engine aktif menghindari seri
-	return (pos.side == rootSide) and -penalty or penalty
-end
-
-local function isQuiet(pos, mv)
-	return pos.board[moveTo(mv)] == 0
-		and moveFlag(mv) ~= Engine.F_EP
-		and movePromo(mv) == 0
-end
-
-local function hasNonPawnMaterial(pos)
-	local b = pos.board
-	local s = pos.side
-	for sq = 1, 64 do
-		local pc = b[sq]
-		if pc and pc ~= 0 then
-			if (s == 1 and pc >= 2 and pc <= 5) or (s == -1 and pc <= -2 and pc >= -5) then
-				return true
-			end
-		end
-	end
-	return false
-end
-
-local function scoreMoves(pos, moves, ttMove, ply, killers1, killers2, history)
-	local scores = table.create(#moves)
-	local side = pos.side
-	for i, mv in ipairs(moves) do
-		local cap = abs(pos.board[moveTo(mv)])
-		if moveFlag(mv) == Engine.F_EP then
-			cap = Engine.PAWN
-		end
-		local promo = movePromo(mv)
-
-		if mv == ttMove then
-			scores[i] = 1000000
-		elseif promo ~= 0 then
-			scores[i] = 900000 + (PIECE_VAL[promo] or 0) + (PIECE_VAL[cap] or 0)
-		elseif cap == 0 then
-			if mv == killers1[ply] then
-				scores[i] = 15000
-			elseif mv == killers2[ply] then
-				scores[i] = 14000
-			else
-				scores[i] = history[mv * side] or 0
-			end
-		else
-			local att = abs(pos.board[moveFrom(mv)])
-			scores[i] = 20000 + (PIECE_VAL[cap] or 0) * 16 - (PIECE_VAL[att] or 0)
-		end
-	end
-	return scores
-end
-
-local function pickMove(moves, scores, idx)
-	local bestIdx = idx
-	local bestScore = scores[idx]
-	for j = idx + 1, #moves do
-		if scores[j] > bestScore then
-			bestScore = scores[j]
-			bestIdx = j
-		end
-	end
-	moves[idx], moves[bestIdx] = moves[bestIdx], moves[idx]
-	scores[idx], scores[bestIdx] = scores[bestIdx], scores[idx]
-	return moves[idx]
+local sfxMate = Instance.new("Sound")
+sfxMate.SoundId, sfxMate.Volume, sfxMate.Parent = CFG.SFX_CHECKMATE, CFG.SOUND_VOLUME, S.SoundService
+local sfxOver = Instance.new("Sound")
+sfxOver.SoundId, sfxOver.Volume, sfxOver.Parent = CFG.SFX_GAME_OVER, CFG.SOUND_VOLUME, S.SoundService
+local function playSfx(kind)
+	if not CFG.SOUND_ENABLED then return end
+	local t = (kind == "mate") and sfxMate or sfxOver
+	pcall(function() t.Volume = CFG.SOUND_VOLUME; t.TimePosition = 0; t:Play() end)
 end
 
 -- ============================================================================
--- APEX SEARCH (Aspiration PVS + TT + NMP + Smart LMR + Anti-Draw + Quiescence)
+-- OVERLAY
 -- ============================================================================
-local function runNativeSearch(pos, opts)
-	local startTime = clock()
-	local seconds   = math.clamp(opts.seconds or 2.5, 0.05, 45)
-	local maxDepth  = math.clamp(math.floor(opts.depth or 20), 1, 32)
-	local maxLines  = math.clamp(math.floor(opts.lines or 1), 1, 3)
-	local slice     = math.clamp(opts.slice or 0.007, 0.002, 0.014)
-	local cancelled = opts.cancelled or function() return false end
-	local progress  = opts.progress
+local Overlay = { gui = nil, badges = {}, highlights = {}, rings = {}, gaps = {}, nativeBoard = nil }
+M.Overlay = Overlay
 
-	local deadline  = startTime + seconds
-	local lastYield = startTime
-	local nodes     = 0
-	local aborted   = false
-	local rootSide  = pos.side
+Overlay.gui = Instance.new("ScreenGui")
+Overlay.gui.Name = "RoChessV28Overlay"
+Overlay.gui.ResetOnSpawn = false
+Overlay.gui.IgnoreGuiInset = true
+Overlay.gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+Overlay.gui.DisplayOrder = 990
+Overlay.gui.Enabled = true
+Overlay.gui.Parent = UI_PARENT
 
-	local TT       = {}
-	local history  = {}
-	local killers1 = {}
-	local killers2 = {}
-	local qBuffers = {}
-
-	local function checkTime()
-		nodes += 1
-		if nodes % 32 ~= 0 then
-			return not aborted
-		end
-		local now = clock()
-		if (now - lastYield) >= slice and now < deadline then
-			task.wait()
-			now = clock()
-			lastYield = now
-		end
-		aborted = (now >= deadline) or cancelled()
-		return not aborted
+local function clearNativeArrow()
+	local b = Overlay.nativeBoard
+	Overlay.nativeBoard = nil
+	if b then
+		pcall(function()
+			if b.setArrow then b:setArrow("apex-hint", nil) end
+			if b.setTint then b:setTint("apex-hint", nil) end
+		end)
 	end
-
-	local function quiescence(alpha, beta, ply, qDepth)
-		if not checkTime() then return 0 end
-
-		local inChk = pos:inCheck()
-		local list
-		if inChk then
-			list = pos:legalMoves()
-			if #list == 0 then
-				return -30000 + ply
-			end
-		else
-			list = qBuffers[ply]
-			if list then table.clear(list) else list = {}; qBuffers[ply] = list end
-			local count = pos:genPseudo(list, false)
-			local s = pos.side
-			local hasLegal = false
-			for i = 1, count do
-				pos:makeMove(list[i])
-				hasLegal = not pos:isAttacked(pos.kingSq[s], -s)
-				pos:undoMove()
-				if hasLegal then break end
-			end
-			if not hasLegal then
-				return drawScoreFor(pos, rootSide)
-			end
-		end
-
-		if isDraw(pos) then return drawScoreFor(pos, rootSide) end
-		if ply >= 80 then return evalPos(pos, rootSide) end
-
-		if not inChk then
-			local stand = evalPos(pos, rootSide)
-			if stand >= beta then return stand end
-			alpha = max(alpha, stand)
-			if qDepth <= 0 then return alpha end
-
-			local w = 0
-			for _, mv in ipairs(list) do
-				if not isQuiet(pos, mv) then
-					w += 1
-					list[w] = mv
-				end
-			end
-			for i = #list, w + 1, -1 do list[i] = nil end
-		end
-
-		local scores = scoreMoves(pos, list, nil, ply, killers1, killers2, history)
-		for i = 1, #list do
-			local mv = pickMove(list, scores, i)
-			local s = pos.side
-			pos:makeMove(mv)
-			local sc
-			if inChk or not pos:isAttacked(pos.kingSq[s], -s) then
-				sc = -quiescence(-beta, -alpha, ply + 1, qDepth - 1)
-			end
-			pos:undoMove()
-			if aborted then return 0 end
-			if sc then
-				if sc >= beta then return sc end
-				alpha = max(alpha, sc)
-			end
-		end
-		return alpha
-	end
-
-	local function negamax(depth, alpha, beta, ply, allowNull)
-		local inChk = pos:inCheck()
-		if inChk and ply < 64 then
-			depth += 1 -- Check Extension penuh untuk memburu mate paksa
-		end
-
-		if depth <= 0 then
-			return quiescence(alpha, beta, ply, 12)
-		end
-		if not checkTime() then return 0 end
-
-		local h1, h2, half = pos.h1, pos.h2, pos.halfmove
-		local slot = bit32.band(h1, 65535)
-		local entry = TT[slot]
-		local rep = pos:repetitionCount()
-
-		if entry and (entry.h1 ~= h1 or entry.h2 ~= h2 or entry.half ~= half or rep > 1) then
-			entry = nil
-		end
-		if entry and entry.depth >= depth then
-			local s = entry.score
-			if s > 29000 then s -= ply elseif s < -29000 then s += ply end
-			if entry.bound == 0
-				or (entry.bound == 1 and s >= beta)
-				or (entry.bound == -1 and s <= alpha) then
-				return s
-			end
-		end
-
-		local moves = pos:legalMoves()
-		if #moves == 0 then
-			return inChk and (-30000 + ply) or drawScoreFor(pos, rootSide)
-		end
-		if half >= 100 or rep >= 3 or pos:insufficientMaterial() then
-			return drawScoreFor(pos, rootSide)
-		end
-
-		-- Null-Move Pruning (NMP) saat tidak skak
-		if allowNull and not inChk and depth >= 3 and ply > 0 and hasNonPawnMaterial(pos) then
-			if type(pos.makeNullMove) == "function" and type(pos.undoNullMove) == "function" then
-				local R = (depth >= 6) and 3 or 2
-				pos:makeNullMove()
-				local nSc = -negamax(depth - 1 - R, -beta, -beta + 1, ply + 1, false)
-				pos:undoNullMove()
-				if aborted then return 0 end
-				if nSc >= beta and nSc < 29000 then
-					return beta
-				end
-			end
-		end
-
-		local ttMove = entry and entry.best or nil
-		local scores = scoreMoves(pos, moves, ttMove, ply, killers1, killers2, history)
-		local bestMove = moves[1]
-		local bestScore = -32000
-		local origAlpha = alpha
-
-		for i = 1, #moves do
-			local mv = pickMove(moves, scores, i)
-			local quiet = isQuiet(pos, mv)
-			pos:makeMove(mv)
-			local sc
-
-			if i == 1 then
-				sc = -negamax(depth - 1, -beta, -alpha, ply + 1, true)
-			else
-				local givesChk = pos:inCheck()
-				local canReduce = (depth >= 3 and i >= 4 and quiet and not inChk and not givesChk
-					and mv ~= killers1[ply] and mv ~= killers2[ply] and beta == alpha + 1)
-				if canReduce then
-					local red = (i >= 12 and depth >= 5) and 2 or 1
-					sc = -negamax(depth - 1 - red, -alpha - 1, -alpha, ply + 1, true)
-				end
-				if not aborted and (sc == nil or sc > alpha) then
-					sc = -negamax(depth - 1, -alpha - 1, -alpha, ply + 1, true)
-					if not aborted and sc > alpha and sc < beta then
-						sc = -negamax(depth - 1, -beta, -alpha, ply + 1, true)
-					end
-				end
-			end
-
-			pos:undoMove()
-			if aborted then return 0 end
-
-			if sc > bestScore then
-				bestScore = sc
-				bestMove = mv
-			end
-			alpha = max(alpha, sc)
-			if alpha >= beta then
-				if quiet then
-					if killers1[ply] ~= mv then
-						killers2[ply] = killers1[ply]
-						killers1[ply] = mv
-					end
-					local hk = mv * pos.side
-					history[hk] = min(12000, (history[hk] or 0) + depth * depth)
-				end
-				break
-			end
-		end
-
-		if rep < 2 and (not entry or entry.depth <= depth) then
-			local stored = bestScore
-			if stored > 29000 then stored += ply elseif stored < -29000 then stored -= ply end
-			local t = TT[slot] or {}
-			t.h1, t.h2, t.half = h1, h2, half
-			t.depth = depth
-			t.best = bestMove
-			t.score = stored
-			t.bound = (bestScore <= origAlpha) and -1 or ((bestScore >= beta) and 1 or 0)
-			TT[slot] = t
-		end
-
-		return bestScore
-	end
-
-	local function extractPV(firstMove, maxLen)
-		local pv = {}
-		local mv = firstMove
-		for _ = 1, maxLen do
-			if not (mv and table.find(pos:legalMoves(), mv)) then break end
-			pv[#pv + 1] = pos:moveToUci(mv)
-			pos:makeMove(mv)
-			local e = TT[bit32.band(pos.h1, 65535)]
-			if e and e.h1 == pos.h1 and e.h2 == pos.h2 and e.half == pos.halfmove then
-				mv = e.best
-			else
-				mv = nil
-			end
-		end
-		for _ = 1, #pv do pos:undoMove() end
-		return pv
-	end
-
-	local rootMoves = pos:legalMoves()
-	if #rootMoves == 0 then
-		return {
-			terminal = pos:inCheck() and "Checkmate" or "Stalemate",
-			nodes = 0, depth = 0, elapsed = 0, lines = {},
-		}
-	end
-	if isDraw(pos) then
-		return {
-			terminal = "Draw",
-			nodes = 0, depth = 0, elapsed = 0, lines = {},
-		}
-	end
-
-	local pvCount = min(maxLines, #rootMoves)
-	local bestMove = rootMoves[1]
-	local bestEval = -32000
-
-	for _, mv in ipairs(rootMoves) do
-		pos:makeMove(mv)
-		local sc = -evalPos(pos, rootSide)
-		pos:undoMove()
-		if sc > bestEval then
-			bestEval = sc
-			bestMove = mv
-		end
-	end
-
-	local result = {
-		best = pos:moveToUci(bestMove),
-		score = bestEval * rootSide,
-		depth = 0,
-		nodes = 0,
-		elapsed = 0,
-		lines = {},
-	}
-
-	local lastScore = bestEval
-	for d = 1, maxDepth do
-		if clock() >= deadline or cancelled() then break end
-		local scores = scoreMoves(pos, rootMoves, bestMove, 0, killers1, killers2, history)
-		local top = {}
-
-		-- Aspiration Window (untuk pvCount == 1)
-		local win = 45
-		local aspAlpha = (pvCount == 1 and d >= 4) and (lastScore - win) or -32000
-		local aspBeta  = (pvCount == 1 and d >= 4) and (lastScore + win) or 32000
-
-		for i = 1, #rootMoves do
-			local mv = pickMove(rootMoves, scores, i)
-			local floorScore = (pvCount == 1) and aspAlpha or ((top[pvCount] and top[pvCount].score) or -32000)
-			pos:makeMove(mv)
-			local sc = -negamax(d - 1, -aspBeta, -floorScore, 1, true)
-			if not aborted and pvCount == 1 and (sc <= aspAlpha or sc >= aspBeta) then
-				-- Re-search penuh jika melampaui jendela aspirasi
-				sc = -negamax(d - 1, -32000, 32000, 1, true)
-			end
-			pos:undoMove()
-			if aborted then break end
-
-			if #top < pvCount or sc > ((top[pvCount] and top[pvCount].score) or -32000) then
-				top[#top + 1] = { move = mv, score = sc }
-				table.sort(top, function(a, b) return a.score > b.score end)
-				if #top > pvCount then table.remove(top) end
-			end
-		end
-
-		if aborted then break end
-		if #top == 0 then break end
-
-		local lines = {}
-		for _, item in ipairs(top) do
-			lines[#lines + 1] = {
-				moves = extractPV(item.move, min(d, 14)),
-				score = item.score * rootSide,
-			}
-		end
-
-		bestMove = top[1].move
-		lastScore = top[1].score
-		result = {
-			best = pos:moveToUci(bestMove),
-			score = lastScore * rootSide,
-			depth = d,
-			nodes = nodes,
-			elapsed = clock() - startTime,
-			lines = lines,
-		}
-		if progress then progress(result) end
-		if abs(lastScore) > 29000 then break end
-	end
-
-	if cancelled() then return nil end
-	result.nodes = nodes
-	result.elapsed = clock() - startTime
-	return result
 end
 
--- ============================================================================
--- BOARD UTIL
--- ============================================================================
-local BU = {}
-M.BoardUtil = BU
-
-function BU.normFen(fen)
-	if type(fen) ~= "string" then return "" end
-	local p = string.split(fen, " ")
-	return (p[1] or "") .. " " .. (p[2] or "w") .. " " .. (p[3] or "-") .. " " .. (p[4] or "-")
-end
-
-function BU.parseFen(fen)
-	if type(fen) ~= "string" then return nil end
-	local ok, pos = pcall(Engine.new, fen)
-	if ok and pos then return pos end
-	return nil
-end
-
-function BU.sqToAlg(sq)
-	if type(sq) ~= "number" then return "" end
-	local i = sq - 1
-	local r = floor(i / 8) + 1
-	local c = (i % 8) + 1
-	return string.char(96 + c) .. tostring(9 - r)
-end
-
-function BU.algToSq(alg)
-	if Engine and type(Engine.algToIndex64) == "function" then
-		return Engine.algToIndex64(alg)
-	end
-	return nil
-end
-
-function BU.inCheck(pos)
-	if not pos then return false end
-	return pos:inCheck()
-end
-
-function BU.genLegal(pos)
-	if not pos then return {} end
-	return pos:legalMoves()
-end
-
-function BU.isCheckmate(pos)
-	if not pos or not pos:inCheck() then return false end
-	return #pos:legalMoves() == 0
-end
-
-function BU.applyMove(pos, uci)
-	if not pos or type(uci) ~= "string" then return nil end
-	local ok, copy = pcall(Engine.new, pos:getFen())
-	if not ok or not copy then return nil end
-	local mv = copy:moveFromUci(uci)
-	if mv and mv ~= 0 then
-		copy:makeMove(mv)
-		return copy
-	end
-	return nil
-end
-
-function BU.pretty(pos, uci)
-	return tostring(uci or "-")
-end
-
--- ============================================================================
--- BOARD SCANNER
--- ============================================================================
-function M.scanBoard(pos)
-	if not pos or not pos.board then
-		return { diff = 0, matCp = 0, phase = "OPENING", hangW = {}, hangB = {} }
-	end
-	local b = pos.board
-	local matW, matB, nonPawn = 0, 0, 0
-	local hangW, hangB = {}, {}
-	for sq = 1, 64 do
-		local pc = b[sq]
-		if pc and pc ~= 0 then
-			local k = abs(pc)
-			local s = (pc > 0) and 1 or -1
-			local v = PIECE_VAL[k] or 0
-			if k ~= 6 then
-				if s == 1 then matW += v else matB += v end
-				if k ~= 1 then nonPawn += v end
-				local atk = pos:isAttacked(sq, -s)
-				if atk and not pos:isAttacked(sq, s) then
-					local item = { sq = sq, alg = BU.sqToAlg(sq), val = v, undef = true }
-					if s == 1 then hangW[#hangW + 1] = item else hangB[#hangB + 1] = item end
-				end
-			end
-		end
-	end
-	table.sort(hangW, function(a, b2) return a.val > b2.val end)
-	table.sort(hangB, function(a, b2) return a.val > b2.val end)
-	local phase = (nonPawn <= 1400) and "ENDGAME" or ((nonPawn <= 3400) and "MIDDLEGAME" or "OPENING")
-	return {
-		diff = floor((matW - matB) / 100 + (matW >= matB and 0.5 or -0.5)),
-		matCp = matW - matB,
-		phase = phase,
-		hangW = hangW,
-		hangB = hangB,
-	}
-end
-
--- ============================================================================
--- MINI ENGINE API
--- ============================================================================
-local ME = {}
-M.MiniEngine = ME
-
-function ME.clearTables() end
-
-function ME.evaluate(pos)
-	if not pos then return 0 end
-	return evalPos(pos, pos.side)
-end
-
-function ME.search(pos, maxDepth, timeBudget)
-	if not pos then return nil end
-	local r = runNativeSearch(pos, {
-		depth = maxDepth or (CFG.LOCAL_MAX_DEPTH or 16),
-		seconds = timeBudget or (CFG.LOCAL_TIME_BUDGET or 2.5),
-		lines = 1,
-	})
-	if not r or not r.best then return nil end
-	return {
-		best = r.best,
-		cp = (r.score or 0) / 100,
-		isMate = abs(r.score or 0) > 29000,
-		depth = r.depth,
-		nodes = r.nodes,
-		source = "APEX-HYPERION",
-	}
-end
-
-function ME.predictThreat(pos, myUci)
-	local nb = BU.applyMove(pos, myUci)
-	if not nb then return nil end
-	local r = ME.search(nb, 3, 0.25)
-	if not r or not r.best then return nil end
-	return { uci = r.best, pretty = r.best, isMate = r.isMate }
-end
-
-function ME.scanTrap(pos, myUci)
-	local nb = BU.applyMove(pos, myUci)
-	if not nb then return nil end
-	if BU.isCheckmate(nb) then
-		return { kind = "MATE", note = "Skakmat paksa!" }
-	end
-	if nb:inCheck() then
-		return { kind = "CHECK", note = "Tekanan skak aktif!" }
-	end
-	local scan = M.scanBoard(nb)
-	local enemyHang = (nb.side == 1) and scan.hangW or scan.hangB
-	if enemyHang and #enemyHang > 0 and enemyHang[1].val >= 300 then
-		return { kind = "TRAP", note = "Mengancam bidak lawan di " .. enemyHang[1].alg }
-	end
-	return nil
-end
-
--- ============================================================================
--- ADAPTER (100% Sesuai Script Resmi RoChess)
--- ============================================================================
-local Ad = {}
-M.Adapter = Ad
-
-function Ad.getFen(sess)
-	if not sess or not sess.engine then return nil end
-	local ok, fen = pcall(function()
-		return sess.engine:getFen()
+local function setNativeArrow(uci)
+	clearNativeArrow()
+	if not CFG.NATIVE_ARROW or not CFG.HINTS_ENABLED or type(uci) ~= "string" or #uci < 4 then return end
+	local e = M.Engine or Engine
+	local b = (M.App and M.App.board) or App.board
+	if not b or not e or type(e.algToIndex64) ~= "function" then return end
+	local f = e.algToIndex64(uci:sub(1, 2))
+	local t = e.algToIndex64(uci:sub(3, 4))
+	if f == nil or t == nil then return end
+	local col = CFG.THEME.ARROW or CFG.THEME.ACCENT
+	local ok = pcall(function()
+		if b.setTint then b:setTint("apex-hint", f, col, 0.30) end
+		if b.setArrow then b:setArrow("apex-hint", f, t, col, 0.14) end
 	end)
-	return (ok and type(fen) == "string") and fen or nil
+	if ok then Overlay.nativeBoard = b end
 end
 
-function Ad.isSpectating(sess)
-	if not sess then return true end
-	return sess.kind == "spectate" or (sess.myColor ~= Engine.WHITE and sess.myColor ~= Engine.BLACK)
+local function getBoardRoot()
+	local b = (M.App and M.App.board) or App.board
+	if not b then return nil end
+	local root = b.grid or b.squaresFrame or b.boardFrame or b.frame or b.root or b.container or b.gui
+	if typeof(root) ~= "Instance" or not root:IsA("GuiObject") then return nil end
+	if root.AbsoluteSize.X < 60 or root.AbsoluteSize.Y < 60 then return nil end
+	return root
 end
 
-function Ad.isFlipped(sess)
-	if not sess then return false end
-	return sess.myColor == Engine.BLACK
+local function sqGeo(alg)
+	if type(alg) ~= "string" or #alg < 2 then return nil end
+	local root = getBoardRoot()
+	if not root or not Overlay.gui then return nil end
+	local file = string.byte(alg:sub(1, 1):lower()) - 97
+	local rank = (tonumber(alg:sub(2, 2)) or 1) - 1
+	if file < 0 or file > 7 or rank < 0 or rank > 7 then return nil end
+	local bg = root:FindFirstAncestorOfClass("ScreenGui")
+	if bg and Overlay.gui.IgnoreGuiInset ~= bg.IgnoreGuiInset then
+		Overlay.gui.IgnoreGuiInset = bg.IgnoreGuiInset
+	end
+	local relX = root.AbsolutePosition.X - Overlay.gui.AbsolutePosition.X
+	local relY = root.AbsolutePosition.Y - Overlay.gui.AbsolutePosition.Y
+	local flip = Ad.isFlipped((M.App and M.App.session) or App.session)
+	local col = flip and (7 - file) or file
+	local row = flip and rank or (7 - rank)
+	local w, h = root.AbsoluteSize.X / 8, root.AbsoluteSize.Y / 8
+	return { sx = relX + col * w, sy = relY + row * h, w = w, h = h, minDim = math.min(w, h) }
 end
 
-function Ad.isMyTurn(sess, fen)
-	if not sess or sess.over then return false end
-	local ok, res = pcall(function() return sess:isMyTurn() end)
-	if ok then return res == true end
+local function badgeRect(alg)
+	local g = sqGeo(alg); if not g then return nil end
+	local d = math.clamp(math.floor(g.minDim * (CFG.BADGE_SCALE or 0.40)), 22, 42)
+	local cx = (g.sx + g.w) - (d * 0.24)
+	local cy = g.sy + (d * 0.24)
+	return math.floor(cx - d * 0.5), math.floor(cy - d * 0.5), d
+end
+
+local function clearList(list)
+	for i = #list, 1, -1 do
+		if list[i].inst then pcall(list[i].inst.Destroy, list[i].inst) end
+		list[i] = nil
+	end
+end
+
+local function addDistinctBox(list, alg, role, badgeCol, zIdx)
+	local g = sqGeo(alg); if not g then return end
+	local pad = (role == "dest" or role == "check") and 1 or 3
+	local f = Instance.new("Frame")
+	f.Size = UDim2.fromOffset(g.w - pad * 2, g.h - pad * 2)
+	f.Position = UDim2.fromOffset(g.sx + pad, g.sy + pad)
+	f.BackgroundColor3 = badgeCol; f.BorderSizePixel = 0; f.ZIndex = zIdx; f.Parent = Overlay.gui
+	Instance.new("UICorner", f).CornerRadius = (role == "check") and UDim.new(1, 0) or UDim.new(0, 5)
+	f.BackgroundTransparency = (role == "dest") and 0.74 or 0.86
+	local st = Instance.new("UIStroke", f)
+	st.Color = (role == "check") and Color3.fromRGB(255, 68, 78) or badgeCol
+	st.Thickness = (role == "check") and 2.6 or 1.6
+	list[#list + 1] = { inst = f, alg = alg, pad = pad }
+	return list[#list]
+end
+
+function Overlay.showSquareHighlights(squares, badge, slotTag)
+	if not CFG.SHOW_SQUARE_HIGHLIGHTS or not badge or not squares then return end
+	for i = #Overlay.highlights, 1, -1 do
+		if Overlay.highlights[i].tag == slotTag then
+			pcall(Overlay.highlights[i].inst.Destroy, Overlay.highlights[i].inst)
+			table.remove(Overlay.highlights, i)
+		end
+	end
+	for idx, alg in ipairs(squares) do
+		local e = addDistinctBox(Overlay.highlights, alg, (idx == 2) and "dest" or "origin", badge.color, 10)
+		if e then e.tag = slotTag end
+	end
+end
+
+function Overlay.updateFatalGaps(gaps)
+	clearList(Overlay.gaps)
+	if not CFG.SHOW_FATAL_GAPS or not gaps then return end
+	for i = 1, math.min(#gaps, 3) do
+		local gp = gaps[i]
+		local col = (gp.tag == "danger") and Color3.fromRGB(255, 88, 96) or Color3.fromRGB(72, 214, 224)
+		addDistinctBox(Overlay.gaps, gp.alg, "gap", col, 7)
+	end
+end
+
+function Overlay.placeBadge(slotKey, uci, badge, isWhite)
+	if not CFG.SHOW_BADGES or not uci or #uci < 4 or not badge then return end
+	local alg = uci:sub(3, 4)
+	local x, y, d = badgeRect(alg); if not x then return end
+	local st = Overlay.badges[slotKey]
+	if not st or not st.circle or not st.circle.Parent then
+		local c = Instance.new("Frame")
+		c.BorderSizePixel = 0; c.ZIndex = 25; c.ClipsDescendants = true; c.Parent = Overlay.gui
+		Instance.new("UICorner", c).CornerRadius = UDim.new(1, 0)
+		local ring = Instance.new("UIStroke", c)
+		ring.Thickness = 1.8; ring.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+
+		local pad = Instance.new("UIPadding", c)
+		local lbl = Instance.new("TextLabel", c)
+		lbl.Size = UDim2.fromScale(1, 1)
+		lbl.BackgroundTransparency = 1
+		lbl.Font = Enum.Font.GothamBlack
+		lbl.TextScaled = true
+		lbl.TextXAlignment = Enum.TextXAlignment.Center
+		lbl.TextYAlignment = Enum.TextYAlignment.Center
+		lbl.ZIndex = 26
+		st = { circle = c, ring = ring, pad = pad, label = lbl }
+		Overlay.badges[slotKey] = st
+	end
+	st.alg, st.badge = alg, badge
+	local sym = M.getBadgeSymbol(badge)
+	local len = utf8.len(sym) or #sym
+	local pH = (len <= 1) and 0.06 or ((len == 2) and 0.04 or 0.02)
+	local pV = (len <= 1) and 0.05 or 0.09
+	st.pad.PaddingLeft = UDim.new(pH, 0)
+	st.pad.PaddingRight = UDim.new(pH, 0)
+	st.pad.PaddingTop = UDim.new(pV, 0)
+	st.pad.PaddingBottom = UDim.new(pV, 0)
+	st.circle.Position = UDim2.fromOffset(x, y)
+	st.circle.Size = UDim2.fromOffset(d, d)
+	st.circle.BackgroundColor3 = badge.color
+	st.ring.Color = isWhite and Color3.fromRGB(255, 255, 248) or Color3.fromRGB(24, 22, 30)
+	st.label.Text = sym
+	st.label.TextColor3 = badge.darkText and Color3.fromRGB(22, 20, 16) or Color3.new(1, 1, 1)
+end
+
+function Overlay.updateRings(pos, scan)
+	clearList(Overlay.rings)
+	if not pos then return end
+	if CFG.SHOW_CHECK_RING and BU.inCheck(pos) and pos.kingSq then
+		local ksq = pos.kingSq[pos.side]
+		if ksq then addDistinctBox(Overlay.rings, BU.sqToAlg(ksq), "check", Color3.fromRGB(255, 64, 72), 13) end
+	end
+	if CFG.SHOW_HANGING_RING and scan then
+		for i = 1, math.min(#scan.hangW, 2) do
+			addDistinctBox(Overlay.rings, scan.hangW[i].alg, "reason", Color3.fromRGB(255, 182, 58), 12)
+		end
+		for i = 1, math.min(#scan.hangB, 2) do
+			addDistinctBox(Overlay.rings, scan.hangB[i].alg, "reason", Color3.fromRGB(255, 182, 58), 12)
+		end
+	end
+end
+
+function Overlay.syncPositions()
+	for _, st in pairs(Overlay.badges) do
+		if st.circle and st.circle.Parent and st.alg then
+			local x, y, d = badgeRect(st.alg)
+			if x then
+				st.circle.Position = UDim2.fromOffset(x, y)
+				st.circle.Size = UDim2.fromOffset(d, d)
+			end
+		end
+	end
+	local function sync(list)
+		for _, item in ipairs(list) do
+			if item.inst and item.inst.Parent then
+				local g = sqGeo(item.alg)
+				if g then
+					item.inst.Position = UDim2.fromOffset(g.sx + item.pad, g.sy + item.pad)
+					item.inst.Size = UDim2.fromOffset(g.w - item.pad * 2, g.h - item.pad * 2)
+				end
+			end
+		end
+	end
+	sync(Overlay.highlights); sync(Overlay.rings); sync(Overlay.gaps)
+end
+
+function Overlay.clearAll()
+	clearNativeArrow()
+	clearList(Overlay.highlights); clearList(Overlay.rings); clearList(Overlay.gaps)
+	for _, st in pairs(Overlay.badges) do if st.circle then pcall(st.circle.Destroy, st.circle) end end
+	Overlay.badges = {}
+end
+
+-- ============================================================================
+-- UI UTAMA (PASTI MUNCUL, DisplayOrder = 999)
+-- ============================================================================
+local uiGui = Instance.new("ScreenGui")
+uiGui.Name = "RoChessV28UI"
+uiGui.ResetOnSpawn = false
+uiGui.IgnoreGuiInset = true
+uiGui.DisplayOrder = 999
+uiGui.Enabled = true
+uiGui.Parent = UI_PARENT
+M.UIGui = uiGui
+
+local T = CFG.THEME
+local main = Instance.new("Frame", uiGui)
+main.Size = UDim2.fromOffset(320, 254)
+main.Position = UDim2.new(0.02, 0, 0.22, 0)
+main.BackgroundColor3 = T.BG
+main.BorderSizePixel = 0
+main.Visible = true
+main.Active = true
+Instance.new("UICorner", main).CornerRadius = UDim.new(0, 11)
+local mainStroke = Instance.new("UIStroke", main); mainStroke.Color = T.BORDER; mainStroke.Thickness = 1.2; mainStroke.Transparency = 0.15
+
+local hdr = Instance.new("Frame", main)
+hdr.Size = UDim2.new(1, 0, 0, 28); hdr.BackgroundColor3 = T.HEADER; hdr.BorderSizePixel = 0
+Instance.new("UICorner", hdr).CornerRadius = UDim.new(0, 11)
+
+local function mkLbl(parent, sz, pos, txt, col, bold, ts, align)
+	local l = Instance.new("TextLabel", parent)
+	l.Size = sz; l.Position = pos; l.BackgroundTransparency = 1
+	l.Text = txt; l.TextColor3 = col or T.TEXT
+	l.Font = bold and Enum.Font.GothamBold or Enum.Font.GothamMedium
+	l.TextSize = ts or 10; l.TextXAlignment = align or Enum.TextXAlignment.Left
+	l.TextTruncate = Enum.TextTruncate.AtEnd
+	return l
+end
+
+local function mkBtn(parent, sz, pos, txt, bg, tc)
+	local b = Instance.new("TextButton", parent)
+	b.Size = sz; b.Position = pos; b.BackgroundColor3 = bg; b.Text = txt
+	b.TextColor3 = tc or T.TEXT; b.Font = Enum.Font.GothamBold
+	b.TextSize = 9; b.BorderSizePixel = 0; b.AutoButtonColor = true
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+	return b
+end
+
+local lblTitle = mkLbl(hdr, UDim2.new(1, -60, 1, 0), UDim2.fromOffset(10, 0), "APEX v28 • STANDBY", T.ACCENT, true, 10)
+local btnMin   = mkBtn(hdr, UDim2.fromOffset(22, 20), UDim2.new(1, -50, 0.5, -10), "_", T.CARD, T.TEXT)
+local btnClose = mkBtn(hdr, UDim2.fromOffset(22, 20), UDim2.new(1, -25, 0.5, -10), "×", Color3.fromRGB(168, 52, 64), Color3.new(1, 1, 1))
+
+local evalTrack = Instance.new("Frame", main)
+evalTrack.Size = UDim2.new(0, 6, 1, -40); evalTrack.Position = UDim2.fromOffset(6, 34)
+evalTrack.BackgroundColor3 = Color3.fromRGB(36, 34, 42); evalTrack.BorderSizePixel = 0
+Instance.new("UICorner", evalTrack).CornerRadius = UDim.new(1, 0)
+local evalFill = Instance.new("Frame", evalTrack)
+evalFill.Size = UDim2.new(1, 0, 0.5, 0); evalFill.Position = UDim2.new(0, 0, 0.5, 0)
+evalFill.BackgroundColor3 = Color3.fromRGB(242, 242, 246); evalFill.BorderSizePixel = 0
+Instance.new("UICorner", evalFill).CornerRadius = UDim.new(1, 0)
+
+local function setEvalBar(cp, isMate)
+	local ratio = isMate and ((cp >= 0) and 0.96 or 0.04) or math.clamp(0.5 + (cp or 0) * 0.055, 0.05, 0.95)
+	pcall(function()
+		S.TweenService:Create(evalFill, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			Size = UDim2.new(1, 0, ratio, 0),
+			Position = UDim2.new(0, 0, 1 - ratio, 0),
+		}):Play()
+	end)
+end
+
+local body = Instance.new("Frame", main)
+body.Size = UDim2.new(1, -18, 1, -30); body.Position = UDim2.fromOffset(16, 30); body.BackgroundTransparency = 1
+
+local tabBar = Instance.new("Frame", body)
+tabBar.Size = UDim2.new(1, -6, 0, 22); tabBar.Position = UDim2.fromOffset(2, 2)
+tabBar.BackgroundColor3 = T.HEADER; tabBar.BorderSizePixel = 0
+Instance.new("UICorner", tabBar).CornerRadius = UDim.new(0, 6)
+
+local TAB_NAMES = { "PLAY", "ENGINE", "VISUAL", "STATS" }
+local tabBtns, tabPages = {}, {}
+local activeTab = "PLAY"
+for i, name in ipairs(TAB_NAMES) do
+	tabBtns[name] = mkBtn(tabBar, UDim2.new(0.25, -3, 1, -4), UDim2.new((i - 1) * 0.25, 2, 0, 2), name, T.HEADER, T.MUTED)
+	local pg = Instance.new("Frame", body)
+	pg.Size = UDim2.new(1, -6, 1, -30); pg.Position = UDim2.fromOffset(2, 28)
+	pg.BackgroundTransparency = 1; pg.Visible = (name == activeTab)
+	tabPages[name] = pg
+end
+
+-- === TAB: PLAY ===
+local pPlay = tabPages.PLAY
+local lblBest   = mkLbl(pPlay, UDim2.new(1, 0, 0, 24), UDim2.fromOffset(4, 4),   "Kamu: -", T.ACCENT, true, 14)
+local lblBestD  = mkLbl(pPlay, UDim2.new(1, 0, 0, 16), UDim2.fromOffset(4, 28),  "Feedback: -", T.TEXT, false, 9)
+local lblThreat = mkLbl(pPlay, UDim2.new(1, 0, 0, 16), UDim2.fromOffset(4, 46),  "Prediksi: -", Color3.fromRGB(255, 138, 148), true, 9)
+local lblOpp    = mkLbl(pPlay, UDim2.new(1, 0, 0, 18), UDim2.fromOffset(4, 66),  "Lawan: -", T.AMBER, true, 10)
+local lblGaps   = mkLbl(pPlay, UDim2.new(1, 0, 0, 16), UDim2.fromOffset(4, 86),  "Celah: Aman", T.TEAL, false, 9)
+local lblEval   = mkLbl(pPlay, UDim2.new(1, 0, 0, 18), UDim2.fromOffset(4, 106), "Eval: 0.0 • Win: 50% • Mat: 0", T.TEXT, true, 10)
+local lblStatus = mkLbl(pPlay, UDim2.new(1, 0, 0, 16), UDim2.fromOffset(4, 126), "Menunggu pertandingan...", T.MUTED, false, 9)
+
+local bHint   = mkBtn(pPlay, UDim2.fromOffset(66, 24), UDim2.fromOffset(4, 150),  "Hint: ON", T.ACCENT, T.ACCENT_DARK)
+local bAD     = mkBtn(pPlay, UDim2.fromOffset(64, 24), UDim2.fromOffset(74, 150), "NoDraw", T.CARD_ALT, T.TEXT)
+local bQuickA = mkBtn(pPlay, UDim2.fromOffset(66, 24), UDim2.fromOffset(142, 150),"Auto: OFF", T.CARD_ALT, T.TEXT)
+local bForce  = mkBtn(pPlay, UDim2.fromOffset(48, 24), UDim2.fromOffset(212, 150),"F7 Go", T.CARD_ALT, T.TEXT)
+local bScan   = mkBtn(pPlay, UDim2.fromOffset(28, 24), UDim2.fromOffset(264, 150),"↻", T.SPECTATE, Color3.new(1, 1, 1))
+
+-- === TAB: ENGINE ===
+local pEng = tabPages.ENGINE
+local bAutoMain = mkBtn(pEng, UDim2.new(0.5, -4, 0, 26), UDim2.fromOffset(2, 4), "Autoplay: OFF (F6)", T.CARD_ALT, T.TEXT)
+local bProfile  = mkBtn(pEng, UDim2.new(0.5, -4, 0, 26), UDim2.new(0.5, 2, 0, 4), "Mode: SMART", T.CARD, T.ACCENT)
+local bDynDepth = mkBtn(pEng, UDim2.new(0.5, -4, 0, 24), UDim2.fromOffset(2, 36), "DynDepth: ON", T.ACCENT, T.ACCENT_DARK)
+local bClock    = mkBtn(pEng, UDim2.new(0.5, -4, 0, 24), UDim2.new(0.5, 2, 0, 36), "Clock Guard: ON", T.CARD_ALT, T.TEXT)
+local bStrict   = mkBtn(pEng, UDim2.new(0.5, -4, 0, 24), UDim2.fromOffset(2, 66), "Strict: ON", T.TEAL, T.ACCENT_DARK)
+local bDm       = mkBtn(pEng, UDim2.fromOffset(34, 24), UDim2.new(0.5, 2, 0, 66), "D-", T.CARD_ALT, T.TEXT)
+local bDp       = mkBtn(pEng, UDim2.fromOffset(34, 24), UDim2.new(0.5, 40, 0, 66), "D+", T.CARD_ALT, T.TEXT)
+local lblDepth  = mkLbl(pEng, UDim2.fromOffset(66, 24), UDim2.new(0.5, 78, 0, 66), "D18", T.TEXT, true, 10)
+local bCm       = mkBtn(pEng, UDim2.fromOffset(42, 24), UDim2.fromOffset(2, 96), "C-", T.CARD_ALT, T.TEXT)
+local bCp       = mkBtn(pEng, UDim2.fromOffset(42, 24), UDim2.fromOffset(48, 96), "C+", T.CARD_ALT, T.TEXT)
+local lblCont   = mkLbl(pEng, UDim2.new(1, -100, 0, 24), UDim2.fromOffset(96, 96), "Contempt: 65", T.MUTED, false, 9)
+local lblEngInfo = mkLbl(pEng, UDim2.new(1, -4, 0, 36), UDim2.fromOffset(4, 128), "Native RoChess API • Anti-Draw\nF6: Toggle Auto • F7: Jalan Paksa", T.MUTED, false, 9)
+lblEngInfo.TextWrapped = true
+
+-- === TAB: VISUAL ===
+local pVis = tabPages.VISUAL
+local bTheme = mkBtn(pVis, UDim2.new(1, -4, 0, 28), UDim2.fromOffset(2, 4), "Theme: OBSIDIAN", T.CARD, T.ACCENT)
+local bBdg   = mkBtn(pVis, UDim2.new(0.5, -4, 0, 24), UDim2.fromOffset(2, 38), "Badges: ON", T.TEAL, T.ACCENT_DARK)
+local bArrow = mkBtn(pVis, UDim2.new(0.5, -4, 0, 24), UDim2.new(0.5, 2, 0, 38), "Native Arrow: ON", T.ACCENT, T.ACCENT_DARK)
+local bSq    = mkBtn(pVis, UDim2.new(0.5, -4, 0, 24), UDim2.fromOffset(2, 68), "Highlights: ON", T.CARD, T.TEXT)
+local bGap   = mkBtn(pVis, UDim2.new(0.5, -4, 0, 24), UDim2.new(0.5, 2, 0, 68), "Fatal Gaps: ON", T.CARD, T.TEXT)
+local bSym   = mkBtn(pVis, UDim2.new(0.5, -4, 0, 24), UDim2.fromOffset(2, 98), "Symbol: UNICODE", T.CARD, T.TEXT)
+local bSfx   = mkBtn(pVis, UDim2.new(0.5, -4, 0, 24), UDim2.new(0.5, 2, 0, 98), "Sound: ON", T.CARD, T.TEXT)
+mkLbl(pVis, UDim2.new(1, -4, 0, 18), UDim2.fromOffset(4, 158), "RightShift: UI • End: Unload", T.MUTED, false, 8)
+
+-- === TAB: STATS ===
+local pStat = tabPages.STATS
+local lblStat1 = mkLbl(pStat, UDim2.new(1, -4, 0, 20), UDim2.fromOffset(4, 6),  "Akurasi Lawan: 100% | Est. Elo: -", T.TEXT, true, 10)
+local lblStat2 = mkLbl(pStat, UDim2.new(1, -4, 0, 18), UDim2.fromOffset(4, 28), "Auto Moves: 0 • Games: 0 • Avg CPL: 0", T.ACCENT, true, 10)
+local lblStat3 = mkLbl(pStat, UDim2.new(1, -4, 0, 18), UDim2.fromOffset(4, 50), "!! 0 | ★ 0 | ?! 0 | ? 0 | ?? 0", T.MUTED, false, 9)
+local lblStat4 = mkLbl(pStat, UDim2.new(1, -4, 0, 18), UDim2.fromOffset(4, 72), "Engine: APEX-NATIVE • D18", T.TEAL, false, 9)
+local bResetSt = mkBtn(pStat, UDim2.new(1, -4, 0, 24), UDim2.fromOffset(2, 110), "Reset Statistik Sesi", T.CARD_ALT, T.TEXT)
+
+local function applyTheme()
+	T = CFG.THEME
+	main.BackgroundColor3 = T.BG
+	mainStroke.Color = T.BORDER
+	hdr.BackgroundColor3 = T.HEADER
+	tabBar.BackgroundColor3 = T.HEADER
+	lblTitle.TextColor3 = CFG.AUTOPLAY and T.AUTO_ON or T.ACCENT
+	lblBest.TextColor3 = T.ACCENT
+	lblOpp.TextColor3 = T.AMBER
+	lblGaps.TextColor3 = T.TEAL
+	bProfile.TextColor3 = T.ACCENT
+	bTheme.TextColor3 = T.ACCENT
+	bTheme.Text = "Theme: " .. CFG.THEME_NAME
+	for name, btn in pairs(tabBtns) do
+		local act = (name == activeTab)
+		btn.BackgroundColor3 = act and T.CARD_ALT or T.HEADER
+		btn.TextColor3 = act and T.ACCENT or T.MUTED
+		tabPages[name].Visible = act
+	end
+end
+
+local function syncVisuals()
+	bQuickA.Text = CFG.AUTOPLAY and "Auto: ON" or "Auto: OFF"
+	bQuickA.BackgroundColor3 = CFG.AUTOPLAY and T.AUTO_ON or T.CARD_ALT
+	bQuickA.TextColor3 = CFG.AUTOPLAY and Color3.fromRGB(20, 14, 10) or T.TEXT
+	bAutoMain.Text = "Autoplay: " .. (CFG.AUTOPLAY and "ON" or "OFF") .. " (F6)"
+	bAutoMain.BackgroundColor3 = CFG.AUTOPLAY and T.AUTO_ON or T.CARD_ALT
+	bAutoMain.TextColor3 = CFG.AUTOPLAY and Color3.fromRGB(20, 14, 10) or T.TEXT
+	bHint.Text = "Hint: " .. (CFG.HINTS_ENABLED and "ON" or "OFF")
+	bHint.BackgroundColor3 = CFG.HINTS_ENABLED and T.ACCENT or T.CARD_ALT
+	bHint.TextColor3 = CFG.HINTS_ENABLED and T.ACCENT_DARK or T.TEXT
+	bAD.BackgroundColor3 = CFG.ANTI_DRAW and T.TEAL or T.CARD_ALT
+	bAD.TextColor3 = CFG.ANTI_DRAW and T.ACCENT_DARK or T.TEXT
+	bProfile.Text = "Mode: " .. CFG.AUTOPLAY_PROFILE
+	bDynDepth.Text = "DynDepth: " .. (CFG.DYNAMIC_DEPTH and "ON" or "OFF")
+	bClock.Text = "Clock Guard: " .. (CFG.CLOCK_AWARE and "ON" or "OFF")
+	bStrict.Text = "Strict: " .. (CFG.STRICT_COMPETITIVE and "ON" or "OFF")
+	lblDepth.Text = "D" .. CFG.STOCKFISH_DEPTH
+	lblCont.Text = "Contempt: " .. CFG.CONTEMPT
+	bBdg.Text = "Badges: " .. (CFG.SHOW_BADGES and "ON" or "OFF")
+	bArrow.Text = "Native Arrow: " .. (CFG.NATIVE_ARROW and "ON" or "OFF")
+	bSq.Text = "Highlights: " .. (CFG.SHOW_SQUARE_HIGHLIGHTS and "ON" or "OFF")
+	bGap.Text = "Fatal Gaps: " .. (CFG.SHOW_FATAL_GAPS and "ON" or "OFF")
+	bSym.Text = "Symbol: " .. CFG.SYMBOL_MODE
+	bSfx.Text = "Sound: " .. (CFG.SOUND_ENABLED and "ON" or "OFF")
+	applyTheme()
+end
+syncVisuals()
+
+-- ============================================================================
+-- STATE & MAIN LOOP
+-- ============================================================================
+local conns, alive = {}, true
+local St = {
+	sess = nil, fen = nil, autoFen = nil, locked = nil, prevBs = nil, prevCp = nil, prevMate = false,
+	prevSug = nil, lastPly = -1, myPlyMarked = -1, myBadge = nil, lastBest = nil, lastBs = nil,
+	lastDepth = CFG.STOCKFISH_DEPTH, mateSfx = false, overSfx = false,
+	cache = {}, seenFens = {}, accOpp = {}, cplOpp = {},
+	autoMoves = 0, games = 0, qual = { br = 0, best = 0, inacc = 0, mist = 0, blun = 0 },
+	gen = 0, mini = false, lastBeat = os.clock(),
+}
+M.State = St
+
+local function resetMatch()
+	St.fen, St.autoFen, St.locked, St.prevBs, St.prevCp, St.prevMate = nil, nil, nil, nil, nil, false
+	St.prevSug, St.lastPly, St.myPlyMarked, St.myBadge, St.lastBest, St.lastBs = nil, -1, -1, nil, nil, nil
+	St.mateSfx, St.overSfx = false, false
+	table.clear(St.accOpp); table.clear(St.cplOpp); table.clear(St.seenFens)
+end
+
+local function avg(t, fb)
+	if #t == 0 then return fb or 0 end
+	local s = 0; for i = 1, #t do s += t[i] end; return s / #t
+end
+
+local PROMO_CODE = { q = 5, r = 4, b = 3, n = 2 }
+
+local function getClockSeconds(sess)
+	if not sess or not sess.clocks then return math.huge end
+	local ms = sess.clocks[sess.myColor]
+	if type(ms) ~= "number" then return math.huge end
+	if type(sess.turnStart) == "number" then
+		ms = ms - (workspace:GetServerTimeNow() - sess.turnStart) * 1000
+	end
+	return math.max(0, ms / 1000)
+end
+
+local function resolveTargetDepth(sess, scan)
+	local d = CFG.STOCKFISH_DEPTH
+	if not CFG.DYNAMIC_DEPTH then return d end
+	local clk = CFG.CLOCK_AWARE and getClockSeconds(sess) or math.huge
+	if clk < CFG.PANIC_SECONDS then return math.min(d, CFG.PANIC_DEPTH) end
+	if clk < CFG.PRESSURE_SECONDS then return math.min(d, CFG.TIME_PRESSURE_DEPTH) end
+	if scan and scan.phase == "ENDGAME" then return math.max(d, CFG.ENDGAME_DEPTH) end
+	return d
+end
+
+local function tryAutoPlay(sess, uci)
+	local appRef = M.App or App
+	local engRef = M.Engine or Engine
+	if not sess or sess.over or not sess.engine or appRef.session ~= sess then return false end
+	if type(uci) ~= "string" or #uci < 4 then return false end
+	if type(appRef.onBoardMove) ~= "function" or not engRef or type(engRef.algToIndex64) ~= "function" then return false end
+	local f = engRef.algToIndex64(uci:sub(1, 2))
+	local t = engRef.algToIndex64(uci:sub(3, 4))
+	local p = (#uci >= 5) and (PROMO_CODE[uci:sub(5, 5):lower()] or 0) or 0
+	if f == nil or t == nil then return false end
+	local ok, res = pcall(appRef.onBoardMove, f, t, p, false)
+	if ok and res == true then St.autoMoves += 1; return true end
 	return false
 end
 
-print("[RoChess v27.0 APEX-HYPERION] Modul 02 aktif (Anti-Draw + Aspiration PVS + King-Ring Attack)")
+local function toggleAutoplay()
+	CFG.AUTOPLAY = not CFG.AUTOPLAY
+	St.autoFen = nil
+	syncVisuals(); M.saveSettings()
+end
+
+local function unload()
+	if not alive then return end
+	alive = false; St.gen += 1
+	if M.Guardian and M.Guardian.stop then pcall(M.Guardian.stop) end
+	Overlay.clearAll(); pcall(Overlay.gui.Destroy, Overlay.gui)
+	pcall(sfxMate.Destroy, sfxMate); pcall(sfxOver.Destroy, sfxOver)
+	for _, c in ipairs(conns) do if c.Connected then c:Disconnect() end end
+	pcall(uiGui.Destroy, uiGui)
+	env.__RoChessAssistantCleanup = nil
+end
+env.__RoChessAssistantCleanup = unload
+
+-- Drag
+local dragging, dragStart, startPos
+conns[#conns + 1] = hdr.InputBegan:Connect(function(inp)
+	if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+		dragging, dragStart, startPos = true, inp.Position, main.Position
+		local cc; cc = inp.Changed:Connect(function()
+			if inp.UserInputState == Enum.UserInputState.End then dragging = false; if cc then cc:Disconnect() end end
+		end)
+	end
+end)
+conns[#conns + 1] = S.UserInputService.InputChanged:Connect(function(inp)
+	if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+		local d = inp.Position - dragStart
+		main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+	end
+end)
+
+for name, btn in pairs(tabBtns) do
+	conns[#conns + 1] = btn.Activated:Connect(function() activeTab = name; applyTheme() end)
+end
+conns[#conns + 1] = btnClose.Activated:Connect(unload)
+conns[#conns + 1] = btnMin.Activated:Connect(function()
+	St.mini = not St.mini
+	body.Visible = not St.mini; evalTrack.Visible = not St.mini
+	main.Size = St.mini and UDim2.fromOffset(320, 28) or UDim2.fromOffset(320, 254)
+end)
+conns[#conns + 1] = bHint.Activated:Connect(function()
+	CFG.HINTS_ENABLED = not CFG.HINTS_ENABLED
+	if not CFG.HINTS_ENABLED then Overlay.clearAll() end
+	syncVisuals(); M.saveSettings()
+end)
+conns[#conns + 1] = bAD.Activated:Connect(function() CFG.ANTI_DRAW = not CFG.ANTI_DRAW; St.fen, St.locked = nil, nil; syncVisuals(); M.saveSettings() end)
+conns[#conns + 1] = bQuickA.Activated:Connect(toggleAutoplay)
+conns[#conns + 1] = bAutoMain.Activated:Connect(toggleAutoplay)
+conns[#conns + 1] = bForce.Activated:Connect(function() if St.lastBest and M.App.session then tryAutoPlay(M.App.session, St.lastBest) end end)
+conns[#conns + 1] = bScan.Activated:Connect(function() if St.fen then St.cache[St.fen] = nil end; St.fen, St.locked, St.autoFen = nil, nil, nil end)
+conns[#conns + 1] = bProfile.Activated:Connect(function()
+	local idx = table.find(M.AUTO_PROFILES, CFG.AUTOPLAY_PROFILE) or 1
+	CFG.AUTOPLAY_PROFILE = M.AUTO_PROFILES[(idx % #M.AUTO_PROFILES) + 1]
+	syncVisuals(); M.saveSettings()
+end)
+conns[#conns + 1] = bDynDepth.Activated:Connect(function() CFG.DYNAMIC_DEPTH = not CFG.DYNAMIC_DEPTH; syncVisuals(); M.saveSettings() end)
+conns[#conns + 1] = bClock.Activated:Connect(function() CFG.CLOCK_AWARE = not CFG.CLOCK_AWARE; syncVisuals(); M.saveSettings() end)
+conns[#conns + 1] = bStrict.Activated:Connect(function() CFG.STRICT_COMPETITIVE = not CFG.STRICT_COMPETITIVE; syncVisuals(); M.saveSettings() end)
+conns[#conns + 1] = bDm.Activated:Connect(function() CFG.STOCKFISH_DEPTH = math.max(8, CFG.STOCKFISH_DEPTH - 1); St.fen, St.locked = nil, nil; syncVisuals(); M.saveSettings() end)
+conns[#conns + 1] = bDp.Activated:Connect(function() CFG.STOCKFISH_DEPTH = math.min(28, CFG.STOCKFISH_DEPTH + 1); St.fen, St.locked = nil, nil; syncVisuals(); M.saveSettings() end)
+conns[#conns + 1] = bCm.Activated:Connect(function() CFG.CONTEMPT = math.max(0, CFG.CONTEMPT - 15); St.fen, St.locked = nil, nil; syncVisuals(); M.saveSettings() end)
+conns[#conns + 1] = bCp.Activated:Connect(function() CFG.CONTEMPT = math.min(150, CFG.CONTEMPT + 15); St.fen, St.locked = nil, nil; syncVisuals(); M.saveSettings() end)
+conns[#conns + 1] = bTheme.Activated:Connect(function()
+	local idx = table.find(M.THEME_ORDER, CFG.THEME_NAME) or 1
+	M.setTheme(M.THEME_ORDER[(idx % #M.THEME_ORDER) + 1]); syncVisuals(); M.saveSettings()
+end)
+conns[#conns + 1] = bBdg.Activated:Connect(function() CFG.SHOW_BADGES = not CFG.SHOW_BADGES; syncVisuals(); M.saveSettings() end)
+conns[#conns + 1] = bArrow.Activated:Connect(function()
+	CFG.NATIVE_ARROW = not CFG.NATIVE_ARROW
+	if not CFG.NATIVE_ARROW then clearNativeArrow() elseif St.lastBest then setNativeArrow(St.lastBest) end
+	syncVisuals(); M.saveSettings()
+end)
+conns[#conns + 1] = bSq.Activated:Connect(function() CFG.SHOW_SQUARE_HIGHLIGHTS = not CFG.SHOW_SQUARE_HIGHLIGHTS; syncVisuals(); M.saveSettings() end)
+conns[#conns + 1] = bGap.Activated:Connect(function() CFG.SHOW_FATAL_GAPS = not CFG.SHOW_FATAL_GAPS; syncVisuals(); M.saveSettings() end)
+conns[#conns + 1] = bSym.Activated:Connect(function() CFG.SYMBOL_MODE = (CFG.SYMBOL_MODE == "UNICODE") and "CLASSIC" or "UNICODE"; syncVisuals(); M.saveSettings() end)
+conns[#conns + 1] = bSfx.Activated:Connect(function() CFG.SOUND_ENABLED = not CFG.SOUND_ENABLED; syncVisuals(); M.saveSettings() end)
+conns[#conns + 1] = bResetSt.Activated:Connect(function()
+	St.autoMoves, St.games = 0, 0
+	St.qual = { br = 0, best = 0, inacc = 0, mist = 0, blun = 0 }
+	table.clear(St.accOpp); table.clear(St.cplOpp)
+end)
+
+conns[#conns + 1] = S.UserInputService.InputBegan:Connect(function(inp, gp)
+	if not alive or gp then return end
+	if inp.KeyCode == CFG.UNLOAD_KEY then unload()
+	elseif inp.KeyCode == CFG.TOGGLE_UI_KEY then uiGui.Enabled = not uiGui.Enabled; Overlay.gui.Enabled = uiGui.Enabled
+	elseif inp.KeyCode == CFG.AUTOPLAY_KEY then toggleAutoplay()
+	elseif inp.KeyCode == CFG.FORCE_MOVE_KEY and St.lastBest and M.App.session then tryAutoPlay(M.App.session, St.lastBest) end
+end)
+
+conns[#conns + 1] = S.RunService.RenderStepped:Connect(function()
+	if alive then Overlay.syncPositions() end
+end)
+
+task.spawn(function()
+	while alive do
+		St.lastBeat = os.clock()
+		local ok, err = pcall(function()
+			local sess = (M.App and M.App.session) or App.session
+			if sess ~= St.sess then
+				if sess and sess.engine then St.games += 1 end
+				St.sess = sess; resetMatch(); Overlay.clearAll()
+			end
+			if not sess or not sess.engine then
+				Overlay.clearAll()
+				lblTitle.Text = "APEX v28 • STANDBY"
+				lblTitle.TextColor3 = T.MUTED
+				return
+			end
+			if sess.over then
+				if not St.overSfx then St.overSfx = true; playSfx("over"); Overlay.clearAll() end
+				lblTitle.Text = "APEX v28 • GAME OVER"; lblTitle.TextColor3 = T.AMBER
+				return
+			end
+
+			local fen = Ad.getFen(sess); if not fen then return end
+			local bs = BU.parseFen(fen); if not bs then return end
+			local mySide = (M.Engine and sess.myColor == M.Engine.BLACK) and -1 or 1
+			local scan = M.scanBoard(bs)
+			local targetDepth = resolveTargetDepth(sess, scan)
+			local gaps = M.scanFatalGaps(bs, mySide)
+			Overlay.updateRings(bs, scan); Overlay.updateFatalGaps(gaps)
+
+			local curCp = St.prevCp or 0
+			local winPct = M.Analytics.toWin(curCp, St.prevMate, mySide)
+			setEvalBar(curCp, St.prevMate)
+			lblEval.Text = string.format("Eval: %+.1f • Win: %.0f%% • Mat: %+d • %s", curCp, (mySide == 1 and winPct or 100 - winPct), scan.diff, scan.phase)
+			lblStat1.Text = string.format("Akurasi Lawan: %.0f%% | Est. Elo: %s", avg(St.accOpp, 100), (#St.cplOpp > 0) and ("~" .. M.Analytics.elo(avg(St.accOpp, 85), avg(St.cplOpp, 35))) or "-")
+			lblStat2.Text = string.format("Auto Moves: %d • Games: %d • Avg CPL: %.0f", St.autoMoves, St.games, avg(St.cplOpp, 0))
+			lblStat4.Text = string.format("Engine: %s • D%d", tostring(M.ApiHealth.lastSource), St.lastDepth)
+
+			if not Ad.isMyTurn(sess) then
+				St.fen, St.locked, St.autoFen = nil, nil, nil
+				clearNativeArrow()
+				lblStatus.Text = "Giliran lawan..."
+				return
+			end
+			if fen == St.locked or fen == St.fen then return end
+
+			St.fen = fen; St.gen += 1; local g = St.gen
+			lblStatus.Text = "Analisis D" .. targetDepth .. "..."
+			local res = St.cache[fen] or M.analyzePosition(fen, targetDepth, bs, St.seenFens)
+			if not alive or g ~= St.gen or not res then return end
+
+			local trapInfo = CFG.AUTO_TRAP_SCAN and M.MiniEngine.scanTrap(bs, res.best) or nil
+			local threat = M.MiniEngine.predictThreat(bs, res.best)
+			local badge, myM = M.classifyHint(bs, res.best, res.cp, res.isMate, nil, trapInfo, res.drawAvoided)
+
+			St.cache[fen], St.locked, St.myBadge, St.lastBest, St.lastBs = res, fen, badge, res.best, bs
+			St.prevCp, St.prevMate, St.lastDepth = res.cp, res.isMate, res.depth or targetDepth
+
+			lblBest.Text = "Kamu: " .. res.best .. " [" .. badge.label .. "]"
+			lblBest.TextColor3 = badge.color
+			lblBestD.Text = (trapInfo and trapInfo.note) or badge.desc
+			lblThreat.Text = threat and ("Prediksi: " .. threat.pretty) or "Prediksi: -"
+			lblStatus.Text = (res.source or "APEX-NATIVE") .. " • D" .. St.lastDepth
+
+			if CFG.HINTS_ENABLED then
+				Overlay.placeBadge("slot1", res.best, badge, mySide == 1)
+				Overlay.showSquareHighlights(myM.squares, badge, "me")
+				setNativeArrow(res.best)
+			end
+			if CFG.AUTOPLAY and St.autoFen ~= fen then
+				St.autoFen = fen
+				local targetMove, targetFen = res.best, fen
+				task.delay(CFG.AUTOPLAY_PROFILE == "INSTANT" and 0.08 or 0.28, function()
+					if alive and CFG.AUTOPLAY and Ad.getFen(sess) == targetFen and Ad.isMyTurn(sess) then
+						tryAutoPlay(sess, targetMove)
+					end
+				end)
+			end
+		end)
+		if not ok then warn("[RoChess v28.0 Loop Error]", err) end
+		task.wait(CFG.LOOP_INTERVAL)
+	end
+end)
+
+print("[RoChess v28.0] 04_overlay_ui_main aktif — UI tampil di DisplayOrder 999")
 return M
