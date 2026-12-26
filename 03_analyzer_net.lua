@@ -1,4 +1,4 @@
--- 03_analyzer_net.lua
+-- 03_analyzer_net.lua (v18.5: Stockfish v2 -> Lichess MultiPV -> ChessDB GM -> Local GM)
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local M = assert(env.RoChessMod, "Load 01 & 02 terlebih dahulu")
 local BU, DIRS, VAL = M.BoardUtil, M.DIRS, M.PIECE_VAL
@@ -7,19 +7,18 @@ local BADGES, CFG, Http = M.BADGES, M.CFG, M.Services.HttpService
 local function uniqPush(list, seen, alg)
 	if alg and #alg == 2 and not seen[alg] then
 		seen[alg] = true
-		list[#list+1] = alg
+		list[#list + 1] = alg
 	end
 end
 
--- Deteksi motif taktis + kumpulkan SEMUA kotak alasan untuk diwarnai penuh!
 M.analyzeMove = function(bs, uci, trapInfo)
 	local res = { tags = {}, squares = {}, capVal = 0, movVal = 0 }
-	if not bs or type(uci)~="string" or #uci<4 then return res end
+	if not bs or type(uci) ~= "string" or #uci < 4 then return res end
 	local nb, meta = BU.applyUci(bs, uci)
 	if not nb or not meta then return res end
 
 	local seen = {}
-	local fromAlg, toAlg = uci:sub(1,2), uci:sub(3,4)
+	local fromAlg, toAlg = uci:sub(1, 2), uci:sub(3, 4)
 	uniqPush(res.squares, seen, fromAlg)
 	uniqPush(res.squares, seen, toAlg)
 
@@ -32,28 +31,26 @@ M.analyzeMove = function(bs, uci, trapInfo)
 	res.isEP = meta.isEP
 	res.promo = meta.promo
 
-	-- 1. Skak / Skak Ganda / Skakmat
-	local oppK = (opp==1) and nb.wKing or nb.bKing
+	local oppK = (opp == 1) and nb.wKing or nb.bKing
 	local checkers = oppK and BU.getAttackers(nb, oppK, side) or {}
 	if #checkers > 0 then
 		res.givesCheck = true
 		uniqPush(res.squares, seen, BU.sqToAlg(oppK))
 		for _, csq in ipairs(checkers) do uniqPush(res.squares, seen, BU.sqToAlg(csq)) end
-		if #checkers >= 2 then res.isDoubleCheck = true; res.tags[#res.tags+1] = "Skak Ganda"
-		elseif not table.find(checkers, toSq) then res.isDiscovered = true; res.tags[#res.tags+1] = "Skak Terungkap"
-		else res.tags[#res.tags+1] = "Skak" end
-		if #BU.genLegal(nb) == 0 then
+		if #checkers >= 2 then res.isDoubleCheck = true; res.tags[#res.tags + 1] = "Skak Ganda"
+		elseif not table.find(checkers, toSq) then res.isDiscovered = true; res.tags[#res.tags + 1] = "Skak Terungkap"
+		else res.tags[#res.tags + 1] = "Skak" end
+		if #BU.genLegal(nb, false) == 0 then
 			res.isMate = true
-			res.tags[#res.tags+1] = "SKAKMAT"
-			if pt==2 then res.isSmothered = true end
+			res.tags[#res.tags + 1] = "SKAKMAT"
+			if pt == 2 then res.isSmothered = true end
 			local _, kr = BU.sqToFR(oppK)
-			if (pt==4 or pt==5) and ((opp==1 and kr==1) or (opp==-1 and kr==8)) then res.isBackRank = true end
+			if (pt == 4 or pt == 5) and ((opp == 1 and kr == 1) or (opp == -1 and kr == 8)) then res.isBackRank = true end
 		end
-	elseif #BU.genLegal(nb) == 0 then
+	elseif #BU.genLegal(nb, false) == 0 then
 		res.isStalemate = true
 	end
 
-	-- 2. Fork (tambahkan semua petak target yang kena garpu!)
 	local forkTargets = {}
 	for sq = 1, 64 do
 		local p = nb.board[sq]
@@ -63,36 +60,35 @@ M.analyzeMove = function(bs, uci, trapInfo)
 			local atks = BU.getAttackers(nb, sq, side)
 			if table.find(atks, toSq) then
 				local def = BU.isAttacked(nb, sq, opp)
-				if tpt==6 or tval>res.movVal or (not def and tval>=3) or (pt==1 and tval>=3) then
-					forkTargets[#forkTargets+1] = sq
+				if tpt == 6 or tval > res.movVal or (not def and tval >= 3) or (pt == 1 and tval >= 3) then
+					forkTargets[#forkTargets + 1] = sq
 				end
 			end
 		end
 	end
 	if #forkTargets >= 2 then
-		res.isFork = true; res.tags[#res.tags+1] = "Fork"
+		res.isFork = true; res.tags[#res.tags + 1] = "Fork"
 		for _, fsq in ipairs(forkTargets) do uniqPush(res.squares, seen, BU.sqToAlg(fsq)) end
 	end
 
-	-- 3. Pin & Skewer (tambahkan petak bidak yang dipaku & bidak di belakangnya!)
-	if pt>=3 and pt<=5 then
-		local dirs = (pt==3) and DIRS.BISHOP or ((pt==4) and DIRS.ROOK or DIRS.QUEEN)
+	if pt >= 3 and pt <= 5 then
+		local dirs = (pt == 3) and DIRS.BISHOP or ((pt == 4) and DIRS.ROOK or DIRS.QUEEN)
 		for _, d in ipairs(dirs) do
-			local nf, nr, firstSq, firstPt = tf+d[1], tr+d[2], nil, nil
-			while nf>=1 and nf<=8 and nr>=1 and nr<=8 do
-				local sq = (nr-1)*8+nf
+			local nf, nr, firstSq, firstPt = tf + d[1], tr + d[2], nil, nil
+			while nf >= 1 and nf <= 8 and nr >= 1 and nr <= 8 do
+				local sq = (nr - 1) * 8 + nf
 				local occ = nb.board[sq]
 				if occ ~= 0 then
 					if occ * opp > 0 then
 						local opt = math.abs(occ)
 						if not firstSq then firstSq, firstPt = sq, opt
 						else
-							if opt==6 or (firstPt<=4 and opt==5) then
-								res.isPin = true; res.tags[#res.tags+1] = "Pin"
+							if opt == 6 or (firstPt <= 4 and opt == 5) then
+								res.isPin = true; res.tags[#res.tags + 1] = "Pin"
 								uniqPush(res.squares, seen, BU.sqToAlg(firstSq))
 								uniqPush(res.squares, seen, BU.sqToAlg(sq))
-							elseif (firstPt==6 and opt>=3) or (firstPt==5 and opt>=4) then
-								res.isSkewer = true; res.tags[#res.tags+1] = "Skewer"
+							elseif (firstPt == 6 and opt >= 3) or (firstPt == 5 and opt >= 4) then
+								res.isSkewer = true; res.tags[#res.tags + 1] = "Skewer"
 								uniqPush(res.squares, seen, BU.sqToAlg(firstSq))
 								uniqPush(res.squares, seen, BU.sqToAlg(sq))
 							end
@@ -105,64 +101,57 @@ M.analyzeMove = function(bs, uci, trapInfo)
 		end
 	end
 
-	-- 4. Trap squares (jika Trap Scanner menemukan umpan/hukuman)
 	if trapInfo and trapInfo.squares then
 		for _, alg in ipairs(trapInfo.squares) do uniqPush(res.squares, seen, alg) end
-		res.tags[#res.tags+1] = "Trap"
+		res.tags[#res.tags + 1] = "Trap"
 	end
 
-	-- 5. Sacrifice / Hanging
 	local atkAfter = BU.isAttacked(nb, toSq, opp)
 	local defAfter = BU.isAttacked(nb, toSq, side)
-	if atkAfter and not defAfter and res.movVal>res.capVal and res.movVal>=3 then
-		res.isSac = true; res.tags[#res.tags+1] = "Sacrifice"
-	elseif atkAfter and (res.movVal - res.capVal >= 2) and res.movVal>=3 then
+	if atkAfter and not defAfter and res.movVal > res.capVal and res.movVal >= 3 then
+		res.isSac = true; res.tags[#res.tags + 1] = "Sacrifice"
+	elseif atkAfter and (res.movVal - res.capVal >= 2) and res.movVal >= 3 then
 		res.isExchangeSac = true
 	end
 
-	-- 6. Motif posisional tambahan
-	if pt==4 and ((side==1 and tr==7) or (side==-1 and tr==2)) then res.isRook7th = true end
-	if res.isCastle then res.tags[#res.tags+1] = "Castling" end
-	if res.isEP then res.tags[#res.tags+1] = "En Passant" end
-	if res.promo then
-		res.tags[#res.tags+1] = (res.promo=="q") and "Promotion" or "Underpromo"
-	end
-	if pt==3 and res.capVal==1 and res.givesCheck and ((side==1 and toAlg=="h7") or (side==-1 and toAlg=="h2")) then
-		res.isGreekGift = true; res.tags[#res.tags+1] = "Greek Gift"
+	if pt == 4 and ((side == 1 and tr == 7) or (side == -1 and tr == 2)) then res.isRook7th = true end
+	if res.isCastle then res.tags[#res.tags + 1] = "Castling" end
+	if res.isEP then res.tags[#res.tags + 1] = "En Passant" end
+	if res.promo then res.tags[#res.tags + 1] = (res.promo == "q") and "Promotion" or "Underpromo" end
+	if pt == 3 and res.capVal == 1 and res.givesCheck and ((side == 1 and toAlg == "h7") or (side == -1 and toAlg == "h2")) then
+		res.isGreekGift = true; res.tags[#res.tags + 1] = "Greek Gift"
 	end
 	return res
 end
 
--- Material & bidak menggantung (untuk ring peringatan + highlight)
 M.scanBoard = function(bs)
 	local wPts, bPts, nonPawn = 0, 0, 0
 	local hangW, hangB = {}, {}
 	for sq = 1, 64 do
 		local p = bs.board[sq]
 		if p ~= 0 then
-			local side, pt = (p>0) and 1 or -1, math.abs(p)
+			local side, pt = (p > 0) and 1 or -1, math.abs(p)
 			local val = VAL[pt] or 0
-			if side==1 then wPts+=val else bPts+=val end
-			if pt==2 or pt==3 then nonPawn+=1 elseif pt==4 then nonPawn+=2 elseif pt==5 then nonPawn+=4 end
-			if pt>=2 and pt<=5 then
+			if side == 1 then wPts += val else bPts += val end
+			if pt == 2 or pt == 3 then nonPawn += 1 elseif pt == 4 then nonPawn += 2 elseif pt == 5 then nonPawn += 4 end
+			if pt >= 2 and pt <= 5 then
 				local atks = BU.getAttackers(bs, sq, -side)
-				if #atks>0 then
+				if #atks > 0 then
 					local defs = BU.getAttackers(bs, sq, side)
 					local low = 99
 					for _, a in ipairs(atks) do low = math.min(low, VAL[math.abs(bs.board[a])] or 0) end
-					if #defs==0 or low<val then
-						local item = { alg = BU.sqToAlg(sq), val = val, undef = (#defs==0) }
-						if side==1 then hangW[#hangW+1]=item else hangB[#hangB+1]=item end
+					if #defs == 0 or low < val then
+						local item = { alg = BU.sqToAlg(sq), val = val, undef = (#defs == 0) }
+						if side == 1 then hangW[#hangW + 1] = item else hangB[#hangB + 1] = item end
 					end
 				end
 			end
 		end
 	end
-	local phase = (bs.full<=10 and nonPawn>=18) and "OPN" or ((nonPawn<=8) and "END" or "MID")
+	local phase = (bs.full <= 10 and nonPawn >= 18) and "OPN" or ((nonPawn <= 8) and "END" or "MID")
 	return { diff = wPts - bPts, phase = phase, hangW = hangW, hangB = hangB }
 end
 
--- Klasifikasi langkah saran (hint)
 M.classifyHint = function(bs, uci, cp, isMate, bookE, trapInfo)
 	local m = M.analyzeMove(bs, uci, trapInfo)
 	local side = bs.side
@@ -172,35 +161,34 @@ M.classifyHint = function(bs, uci, cp, isMate, bookE, trapInfo)
 	if m.isMate then return BADGES.CHECKMATE, m end
 	if isMate and myEval > 0 then return BADGES.MATE_NET, m end
 	if bookE and bookE.best == uci then
-		return (bookE.risk=="Jebakan" and BADGES.OPENING_TRAP or (bookE.risk=="Gambit" and BADGES.GAMBIT or BADGES.BOOK)), m
+		return (bookE.risk == "Jebakan" and BADGES.OPENING_TRAP or (bookE.risk == "Gambit" and BADGES.GAMBIT or BADGES.BOOK)), m
 	end
-	if m.isGreekGift and myEval>=-0.2 then return BADGES.GREEK_GIFT, m end
-	if m.isSac and myEval>=-0.35 then return (trapInfo and BADGES.POISONED or BADGES.BRILLIANT), m end
-	if m.isExchangeSac and myEval>=-0.35 then return BADGES.EXCHANGE_SAC, m end
-	if trapInfo and trapInfo.score>=68 then return BADGES.TRAP, m end
+	if m.isGreekGift and myEval >= -0.2 then return BADGES.GREEK_GIFT, m end
+	if m.isSac and myEval >= -0.35 then return (trapInfo and BADGES.POISONED or BADGES.BRILLIANT), m end
+	if m.isExchangeSac and myEval >= -0.35 then return BADGES.EXCHANGE_SAC, m end
+	if trapInfo and trapInfo.score >= 68 then return BADGES.TRAP, m end
 	if m.isDoubleCheck then return BADGES.DOUBLE_CHECK, m end
 	if m.isDiscovered then return BADGES.DISCOVERED, m end
-	if m.promo then return (m.promo=="q" and BADGES.PROMOTION or BADGES.UNDERPROMO), m end
-	if m.isFork and myEval>=0.3 then return BADGES.FORK, m end
-	if m.isSkewer and myEval>=0.3 then return BADGES.SKEWER, m end
-	if m.isPin and myEval>=0.25 then return BADGES.PIN, m end
+	if m.promo then return (m.promo == "q" and BADGES.PROMOTION or BADGES.UNDERPROMO), m end
+	if m.isFork and myEval >= 0.3 then return BADGES.FORK, m end
+	if m.isSkewer and myEval >= 0.3 then return BADGES.SKEWER, m end
+	if m.isPin and myEval >= 0.25 then return BADGES.PIN, m end
 	if m.isCastle then return BADGES.CASTLING, m end
 	if m.isEP then return BADGES.EN_PASSANT, m end
 	if m.givesCheck then return BADGES.CHECK, m end
 	if m.isRook7th then return BADGES.ROOK_7TH, m end
-	if myEval>=2.0 then return BADGES.INITIATIVE, m end
-	if myEval>=1.0 then return BADGES.BEST, m end
-	if myEval>=0.25 then return BADGES.EXCELLENT, m end
+	if myEval >= 2.0 then return BADGES.INITIATIVE, m end
+	if myEval >= 1.0 then return BADGES.BEST, m end
+	if myEval >= 0.25 then return BADGES.EXCELLENT, m end
 	return BADGES.GOOD, m
 end
 
--- Klasifikasi langkah nyata yang baru dimainkan (Putih maupun Hitam!)
 M.classifyPlayed = function(bsBefore, uci, prevCp, newCp, prevMate, newMate, bestSug, sideMoved)
 	local m = M.analyzeMove(bsBefore, uci, nil)
 	local pW = M.Analytics.toWin(prevCp or 0, prevMate, sideMoved)
 	local nW = M.Analytics.toWin(newCp or 0, newMate, sideMoved)
-	local wLoss = math.max(0, (sideMoved==1 and pW or (100-pW)) - (sideMoved==1 and nW or (100-nW)))
-	local cpLoss = math.max(0, ((prevCp or 0)*sideMoved) - ((newCp or 0)*sideMoved))
+	local wLoss = math.max(0, (sideMoved == 1 and pW or (100 - pW)) - (sideMoved == 1 and nW or (100 - nW)))
+	local cpLoss = math.max(0, ((prevCp or 0) * sideMoved) - ((newCp or 0) * sideMoved))
 	local acc = M.Analytics.acc(wLoss)
 
 	if m.isSmothered then return BADGES.SMOTHERED, 100, 0, m end
@@ -208,20 +196,20 @@ M.classifyPlayed = function(bsBefore, uci, prevCp, newCp, prevMate, newMate, bes
 	if m.isMate then return BADGES.CHECKMATE, 100, 0, m end
 	if bsBefore then
 		local be = M.lookupBook(BU.toFen(bsBefore))
-		if be and be.best == uci then return (be.risk=="Jebakan" and BADGES.OPENING_TRAP or BADGES.BOOK), 99, 0, m end
+		if be and be.best == uci then return (be.risk == "Jebakan" and BADGES.OPENING_TRAP or BADGES.BOOK), 99, 0, m end
 	end
-	if prevMate and (prevCp or 0)*sideMoved>50 and not newMate and (newCp or 0)*sideMoved<6 then
+	if prevMate and (prevCp or 0) * sideMoved > 50 and not newMate and (newCp or 0) * sideMoved < 6 then
 		return BADGES.MISSED_WIN, math.min(acc, 42), cpLoss, m
 	end
-	if wLoss>=28 or (not prevMate and newMate and (newCp or 0)*sideMoved<-50) then return BADGES.MEGA_BLUNDER, math.min(acc, 12), cpLoss, m end
-	if wLoss>=18 or cpLoss>=2.8 then return BADGES.BLUNDER, math.min(acc, 28), cpLoss, m end
-	if wLoss>=12 then return (bestSug and bestSug~=uci and (prevCp or 0)*sideMoved>=2) and BADGES.MISS or BADGES.MISTAKE, math.min(acc, 55), cpLoss, m end
-	if wLoss>=6.5 or cpLoss>=0.9 then return BADGES.MISTAKE, math.min(acc, 68), cpLoss, m end
-	if wLoss>=3.0 or cpLoss>=0.45 then return BADGES.INACCURACY, math.min(acc, 84), cpLoss, m end
+	if wLoss >= 28 or (not prevMate and newMate and (newCp or 0) * sideMoved < -50) then return BADGES.MEGA_BLUNDER, math.min(acc, 12), cpLoss, m end
+	if wLoss >= 18 or cpLoss >= 2.8 then return BADGES.BLUNDER, math.min(acc, 28), cpLoss, m end
+	if wLoss >= 12 then return (bestSug and bestSug ~= uci and (prevCp or 0) * sideMoved >= 2) and BADGES.MISS or BADGES.MISTAKE, math.min(acc, 55), cpLoss, m end
+	if wLoss >= 6.5 or cpLoss >= 0.9 then return BADGES.MISTAKE, math.min(acc, 68), cpLoss, m end
+	if wLoss >= 3.0 or cpLoss >= 0.45 then return BADGES.INACCURACY, math.min(acc, 84), cpLoss, m end
 
-	if newMate and (newCp or 0)*sideMoved>50 then return BADGES.MATE_NET, 100, 0, m end
+	if newMate and (newCp or 0) * sideMoved > 50 then return BADGES.MATE_NET, 100, 0, m end
 	if m.isGreekGift then return BADGES.GREEK_GIFT, 100, 0, m end
-	if m.isSac and wLoss<=2.2 then return BADGES.BRILLIANT, 100, 0, m end
+	if m.isSac and wLoss <= 2.2 then return BADGES.BRILLIANT, 100, 0, m end
 	if m.isDoubleCheck then return BADGES.DOUBLE_CHECK, 99, 0, m end
 	if m.isDiscovered then return BADGES.DISCOVERED, 98, 0, m end
 	if m.isFork then return BADGES.FORK, 98, 0, m end
@@ -230,62 +218,81 @@ M.classifyPlayed = function(bsBefore, uci, prevCp, newCp, prevMate, newMate, bes
 	if m.isCastle then return BADGES.CASTLING, 96, 0, m end
 	if m.isEP then return BADGES.EN_PASSANT, 96, 0, m end
 	if m.givesCheck then return BADGES.CHECK, 95, 0, m end
-	if bestSug and bestSug==uci then return BADGES.BEST, 100, 0, m end
-	if wLoss<=0.8 then return BADGES.EXCELLENT, 96, cpLoss, m end
+	if bestSug and bestSug == uci then return BADGES.BEST, 100, 0, m end
+	if wLoss <= 0.8 then return BADGES.EXCELLENT, 96, cpLoss, m end
 	return BADGES.GOOD, math.max(85, acc), cpLoss, m
 end
 
--- Multi-API Engine
+-- ============================================================================
+-- MULTI-API GRANDMASTER PIPELINE
+-- ============================================================================
 local httpReq = request or http_request or (syn and syn.request) or (fluxus and fluxus.request)
 local function httpGet(url)
 	for i = 1, CFG.MAX_RETRIES do
 		local body
-		if type(httpReq)=="function" then
-			local ok, r = pcall(httpReq, { Url = url, Method = "GET" })
-			if ok and r and (r.StatusCode==200 or r.Success) then body = r.Body end
+		if type(httpReq) == "function" then
+			local ok, r = pcall(httpReq, { Url = url, Method = "GET", Headers = { ["User-Agent"] = "RoChessAssistant/18.5" } })
+			if ok and r and (r.StatusCode == 200 or r.Success) then body = r.Body end
 		else
 			local ok, r = pcall(game.HttpGet, game, url)
 			if ok then body = r end
 		end
 		if body and body ~= "" then return body end
-		task.wait(0.14 * i)
+		task.wait(0.16 * i)
 	end
 end
 
 local function querySF(fen, depth)
-	local body = httpGet(string.format("https://stockfish.online/api/s/v2.php?fen=%s&depth=%d", Http:UrlEncode(fen), math.clamp(depth,5,15)))
+	local d = math.clamp(depth or 15, 8, 15)
+	local body = httpGet(string.format("https://stockfish.online/api/s/v2.php?fen=%s&depth=%d", Http:UrlEncode(fen), d))
 	if not body then return nil end
-	local ok, d = pcall(Http.JSONDecode, Http, body)
-	if not ok or type(d)~="table" or not d.success then return nil end
-	local best = type(d.bestmove)=="string" and (d.bestmove:match("bestmove%s+([a-h][1-8][a-h][1-8][qrbn]?)") or d.bestmove) or nil
-	if not best or #best<4 then return nil end
-	local isM = d.mate ~= nil
-	local mp = isM and (tonumber(d.mate) or 0) or nil
-	local cp = isM and (mp>=0 and 99 or -99) or (tonumber(d.evaluation) or 0)
-	local evalStr = isM and ("M"..mp) or string.format("%+.1f", cp)
-	return { best=best, cp=cp, eval=evalStr, isMate=isM, depth=depth, source="Stockfish v2", pv=(d.continuation and d.continuation~="" and d.continuation or best) }
+	local ok, data = pcall(Http.JSONDecode, Http, body)
+	if not ok or type(data) ~= "table" or data.success ~= true then return nil end
+	local best = type(data.bestmove) == "string" and (data.bestmove:match("bestmove%s+([a-h][1-8][a-h][1-8][qrbn]?)") or data.bestmove:match("^([a-h][1-8][a-h][1-8][qrbn]?)")) or nil
+	if not best or #best < 4 then return nil end
+	local isM = data.mate ~= nil
+	local mp = isM and (tonumber(data.mate) or 0) or nil
+	local cp = isM and (mp >= 0 and 99 or -99) or (tonumber(data.evaluation) or 0)
+	local evalStr = isM and ("M" .. mp) or string.format("%+.1f", cp)
+	return { best = best, cp = cp, eval = evalStr, isMate = isM, depth = d, source = "Stockfish v2", pv = (data.continuation and data.continuation ~= "" and data.continuation or best) }
 end
 
 local function queryLichess(fen)
 	if not CFG.USE_LICHESS_FALLBACK then return nil end
-	local body = httpGet("https://lichess.org/api/cloud-eval?fen="..Http:UrlEncode(fen).."&multiPv=1")
+	local body = httpGet("https://lichess.org/api/cloud-eval?fen=" .. Http:UrlEncode(fen) .. "&multiPv=3")
 	if not body then return nil end
 	local ok, d = pcall(Http.JSONDecode, Http, body)
-	if not ok or type(d)~="table" or type(d.pvs)~="table" or #d.pvs==0 then return nil end
+	if not ok or type(d) ~= "table" or type(d.pvs) ~= "table" or #d.pvs == 0 then return nil end
 	local top = d.pvs[1]
-	local mv = {}; for s in (top.moves or ""):gmatch("%S+") do mv[#mv+1]=s; if #mv>=5 then break end end
-	if #mv==0 then return nil end
+	local mv = {}; for s in (top.moves or ""):gmatch("%S+") do mv[#mv + 1] = s; if #mv >= 6 then break end end
+	if #mv == 0 then return nil end
 	local isM = top.mate ~= nil
-	local cp = isM and ((top.mate>=0) and 99 or -99) or ((tonumber(top.cp) or 0)/100)
-	return { best=mv[1], cp=cp, eval=isM and ("M"..top.mate) or string.format("%+.1f",cp), isMate=isM, depth=tonumber(d.depth) or 25, source="Lichess", pv=table.concat(mv," ") }
+	local cp = isM and ((top.mate >= 0) and 99 or -99) or ((tonumber(top.cp) or 0) / 100)
+	return { best = mv[1], cp = cp, eval = isM and ("M" .. top.mate) or string.format("%+.1f", cp), isMate = isM, depth = tonumber(d.depth) or 30, source = "Lichess Cloud", pv = table.concat(mv, " ") }
+end
+
+-- ChessDB Cloud API (database Grandmaster raksasa untuk pembukaan, middlegame & endgame)
+local function queryChessDB(fen, bs)
+	local body = httpGet("https://www.chessdb.cn/cdb.php?action=querybest&board=" .. Http:UrlEncode(fen))
+	if not body then return nil end
+	local uci = body:match("move:([a-h][1-8][a-h][1-8][qrbn]?)")
+	if not uci or #uci < 4 then return nil end
+	-- Evaluasi cepat posisi sesudahnya supaya tidak buta taktik
+	local nb = bs and BU.applyUci(bs, uci)
+	local sc = nb and M.MiniEngine.search(nb, 2, 1800, 0.25)
+	local cp = sc and sc.cp or 0
+	return { best = uci, cp = cp, eval = string.format("%+.1f", cp), isMate = sc and sc.isMate or false, depth = 20, source = "ChessDB GM", pv = uci }
 end
 
 M.analyzePosition = function(fen, depth, bs)
 	local be = M.lookupBook(fen)
-	if be and be.best and bs and (bs.full or 1)<=10 then
-		return { best=be.best, cp=be.cp, eval=be.eval, isMate=false, depth=depth, source="Book 0ms", pv=be.best, bookEntry=be }
+	if be and be.best and bs and (bs.full or 1) <= 10 then
+		return { best = be.best, cp = be.cp, eval = be.eval, isMate = false, depth = depth, source = "Book 0ms", pv = be.best, bookEntry = be }
 	end
-	local res = querySF(fen, depth) or queryLichess(fen) or (CFG.USE_LOCAL_ENGINE and bs and M.MiniEngine.search(bs, 2, 2600))
+	local res = querySF(fen, depth)
+		or queryLichess(fen)
+		or queryChessDB(fen, bs)
+		or (CFG.USE_LOCAL_ENGINE and bs and M.MiniEngine.search(bs, 3, 14000, 0.95))
 	if res then res.bookEntry = be end
 	return res
 end
