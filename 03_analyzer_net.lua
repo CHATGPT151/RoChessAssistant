@@ -1,9 +1,9 @@
--- 03_analyzer_net.lua (v28.0: Analyzer, Pure Move-Feedback Badges, Fatal Gap Scanner, Analytics)
+-- 03_analyzer_net.lua (v29.1 PURE-PURGE: Objective Badges + No Forced Anti-Draw Tag)
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local M = assert(env.RoChessMod, "Load 01 & 02 terlebih dahulu")
 local CFG, B, BU, ME = M.CFG, M.BADGES, M.BoardUtil, M.MiniEngine
 
-M.ApiHealth = { lastSource = "APEX-NATIVE", lastDepth = 0 }
+M.ApiHealth = { lastSource = "PURE-NATIVE", lastDepth = 0 }
 
 M.Analytics = {
 	toWin = function(cp, isMate, mySide)
@@ -21,14 +21,14 @@ M.Analytics = {
 }
 
 function M.analyzePosition(fen, targetDepth, bs, _seenFens)
+	if not M.Active then return nil end
 	local pos = bs or BU.parseFen(fen)
 	if not pos then return nil end
-	local budget = math.clamp((targetDepth or 16) * 0.14, 0.35, CFG.LOCAL_TIME_BUDGET or 2.8)
-	local res = ME.search(pos, targetDepth or CFG.STOCKFISH_DEPTH or 18, budget)
+	local budget = math.clamp(CFG.LOCAL_TIME_BUDGET or 5.5, 0.5, 12.0)
+	local res = ME.search(pos, targetDepth or CFG.STOCKFISH_DEPTH or 20, budget)
 	if res then
-		M.ApiHealth.lastSource = res.source or "APEX-NATIVE"
+		M.ApiHealth.lastSource = res.source or "PURE-NATIVE"
 		M.ApiHealth.lastDepth = res.depth or 0
-		res.drawAvoided = (CFG.ANTI_DRAW == true)
 	end
 	return res
 end
@@ -52,7 +52,7 @@ function M.scanFatalGaps(pos, mySide)
 	return gaps
 end
 
-function M.classifyHint(pos, uci, cp, isMate, _book, trapInfo, drawAvoided)
+function M.classifyHint(pos, uci, cp, isMate, _book, trapInfo)
 	local motifs = M.analyzeMove(pos, uci)
 	if isMate then
 		if trapInfo and trapInfo.kind == "MATE" then return B.CHECKMATE, motifs end
@@ -64,7 +64,7 @@ function M.classifyHint(pos, uci, cp, isMate, _book, trapInfo, drawAvoided)
 	if absCp >= 5.0 then return B.WINNING, motifs end
 	if absCp >= 2.2 then return B.CLEAR_ADV, motifs end
 	if absCp >= 0.8 then return B.SLIGHT_ADV, motifs end
-	if drawAvoided then return B.ANTI_DRAW, motifs end
+	if absCp <= 0.25 then return B.EQUAL, motifs end
 	return B.BEST, motifs
 end
 
@@ -77,9 +77,7 @@ function M.classifyPlayed(prevBs, uci, prevCp, curCp, prevMate, curMate, sugUci,
 	if prevMate and not curMate and delta < -2 then
 		return B.MISSED_WIN, 20, loss, motifs
 	end
-	if sugUci and uci == sugUci then
-		return B.BEST, 100, 0, motifs
-	end
+	if sugUci and uci == sugUci then return B.BEST, 100, 0, motifs end
 	if loss <= 0.15 then return B.EXCELLENT, acc, loss, motifs end
 	if loss <= 0.45 then return B.GOOD, acc, loss, motifs end
 	if loss <= 1.00 then return B.INACCURACY, acc, loss, motifs end
@@ -88,5 +86,5 @@ function M.classifyPlayed(prevBs, uci, prevCp, curCp, prevMate, curMate, sugUci,
 	return B.MEGA_BLUNDER, acc, loss, motifs
 end
 
-print("[RoChess v28.0] 03_analyzer_net aktif")
+print("[RoChess v29.1] 03_analyzer_net aktif")
 return M
