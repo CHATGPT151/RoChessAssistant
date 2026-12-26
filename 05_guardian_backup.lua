@@ -1,11 +1,11 @@
--- 05_guardian_backup.lua (v19.5 Sovereign: Integrity Guard + Auto-Backup + Watchdog)
+-- 05_guardian_backup.lua (v21.0 OMEGA: Integrity Guard + Auto-Backup + Watchdog + Anti-Draw Stats)
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local M = assert(env.RoChessMod, "Load 01, 02, 03 & 04 terlebih dahulu")
 local Http = M.Services.HttpService
 local PG = M.PlayerGui
 
-local BACKUP_CFG_FILE  = "RoChess_Backup_CFG.json"
-local BACKUP_GAME_FILE = "RoChess_Backup_Session.json"
+local BACKUP_CFG_FILE  = "RoChess_v21_Backup_CFG.json"
+local BACKUP_GAME_FILE = "RoChess_v21_Backup_Session.json"
 
 local G = {
 	alive = true,
@@ -13,12 +13,12 @@ local G = {
 	checks = 0,
 	repairs = 0,
 	backups = 0,
+	drawsAvoided = 0,
 	lastFenSaved = nil,
 	lastIssues = {},
 }
 M.Guardian = G
 
--- 1. Cek integritas semua modul (01 - 04)
 local REQUIRED = {
 	{ key = "CFG",             label = "01 Config" },
 	{ key = "BADGES",          label = "01 Badges" },
@@ -38,23 +38,25 @@ local function checkIntegrity()
 		end
 	end
 	if M.CFG then
+		if M.CFG.ANTI_DRAW == nil then M.CFG.ANTI_DRAW = true; G.repairs += 1 end
+		if type(M.CFG.CONTEMPT) ~= "number" then M.CFG.CONTEMPT = 55; G.repairs += 1 end
 		if M.CFG.SHOW_FATAL_GAPS == nil then M.CFG.SHOW_FATAL_GAPS = true; G.repairs += 1 end
 		if type(M.CFG.STOCKFISH_DEPTH) ~= "number" then M.CFG.STOCKFISH_DEPTH = 15; G.repairs += 1 end
 	end
 	if M.tryHookGame and (not M.App or not M.App.session or not M.App.board) then
-		local ok = M.tryHookGame()
-		if ok then G.repairs += 1 end
+		if M.tryHookGame() then G.repairs += 1 end
 	end
 	G.lastIssues = issues
 	return issues
 end
 
--- 2. Backup konfigurasi & snapshot sesi permainan (memori + file JSON jika executor mendukung)
 local function backupSnapshot()
 	local st = M.State
 	local cfgSnap = {
-		version = M.CFG and M.CFG.VERSION or "v19.5",
+		version = M.CFG and M.CFG.VERSION or "v21.0 OMEGA",
 		depth = M.CFG and M.CFG.STOCKFISH_DEPTH or 15,
+		antiDraw = M.CFG and M.CFG.ANTI_DRAW,
+		contempt = M.CFG and M.CFG.CONTEMPT or 55,
 		hints = M.CFG and M.CFG.HINTS_ENABLED,
 		badges = M.CFG and M.CFG.SHOW_BADGES,
 		squares = M.CFG and M.CFG.SHOW_SQUARE_HIGHLIGHTS,
@@ -70,6 +72,7 @@ local function backupSnapshot()
 		prevCp = st and st.prevCp or 0,
 		prevMate = st and st.prevMate or false,
 		bestSug = st and st.prevSug or nil,
+		drawsAvoided = G.drawsAvoided,
 		apiLast = M.ApiHealth and M.ApiHealth.lastSource or "-",
 		savedAt = os.time(),
 	}
@@ -85,7 +88,6 @@ local function backupSnapshot()
 	G.backups += 1
 end
 
--- 3. Restore konfigurasi dari backup (bisa dipanggil manual via console)
 function G.restoreConfig()
 	local snap = env.__RoChessBackupCFG
 	if not snap and type(isfile) == "function" and type(readfile) == "function" and isfile(BACKUP_CFG_FILE) then
@@ -93,6 +95,8 @@ function G.restoreConfig()
 	end
 	if type(snap) ~= "table" or not M.CFG then return false end
 	if type(snap.depth) == "number" then M.CFG.STOCKFISH_DEPTH = snap.depth end
+	if type(snap.antiDraw) == "boolean" then M.CFG.ANTI_DRAW = snap.antiDraw end
+	if type(snap.contempt) == "number" then M.CFG.CONTEMPT = snap.contempt end
 	if type(snap.hints) == "boolean" then M.CFG.HINTS_ENABLED = snap.hints end
 	if type(snap.badges) == "boolean" then M.CFG.SHOW_BADGES = snap.badges end
 	if type(snap.squares) == "boolean" then M.CFG.SHOW_SQUARE_HIGHLIGHTS = snap.squares end
@@ -102,12 +106,11 @@ function G.restoreConfig()
 	return true
 end
 
--- 4. Laporan kesehatan lengkap
 function G.getReport()
 	local ah = M.ApiHealth or {}
 	return string.format(
-		"[RoChess Guardian] Uptime=%ds | Checks=%d | Repairs=%d | Backups=%d | Issues=%d | API=%s (SFfail=%d, LCfail=%d, CDBfail=%d)",
-		os.time() - G.startedAt, G.checks, G.repairs, G.backups, #G.lastIssues,
+		"[RoChess OMEGA v21.0] Uptime=%ds | Checks=%d | Repairs=%d | Backups=%d | DrawsAvoided=%d | Issues=%d | API=%s (SF=%d LC=%d CDB=%d)",
+		os.time() - G.startedAt, G.checks, G.repairs, G.backups, G.drawsAvoided, #G.lastIssues,
 		tostring(ah.lastSource or "-"), ah.sfFail or 0, ah.lcFail or 0, ah.cdbFail or 0
 	)
 end
@@ -116,14 +119,11 @@ function G.stop()
 	G.alive = false
 end
 
--- Watchdog loop: cek integritas, GUI, dan backup otomatis tiap 3 detik
 task.spawn(function()
 	while G.alive do
 		pcall(function()
 			G.checks += 1
 			checkIntegrity()
-
-			-- Pastikan Overlay.gui & UIGui tidak terlepas dari PlayerGui
 			if M.Overlay and M.Overlay.gui and M.Overlay.gui.Parent == nil and PG then
 				pcall(function() M.Overlay.gui.Parent = PG end)
 				G.repairs += 1
@@ -132,18 +132,15 @@ task.spawn(function()
 				pcall(function() M.UIGui.Parent = PG end)
 				G.repairs += 1
 			end
-
-			-- Deteksi jika main loop macet > 12 detik
 			if M.State and M.State.lastBeat and (os.clock() - M.State.lastBeat) > 12 then
-				warn("[RoChess Guardian] Loop utama lambat/terhenti, memicu backup darurat.")
+				warn("[RoChess OMEGA Guardian] Loop utama lambat/terhenti, memicu backup darurat.")
 			end
-
 			backupSnapshot()
 		end)
 		task.wait(3)
 	end
 end)
 
-print("[RoChess v19.5 Sovereign] Aktif | 5/5 Modul + Guardian & Auto-Backup")
+print("[RoChess v21.0 OMEGA] Aktif | 5/5 Modul + Anti-Draw + Guardian")
 print(G.getReport())
 return M
